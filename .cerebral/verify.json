@@ -1,0 +1,18 @@
+{
+  "rules": [
+    {
+      "name": "python_syntax",
+      "paths": ["scripts/", "src/resources/python/", "database/"],
+      "commands": [
+        ["bash", "-lc", "export PYTHONPYCACHEPREFIX=$(mktemp -d) && find scripts src/resources/python database -name '*.py' -print0 | xargs -0 -r python3 -m py_compile"]
+      ]
+    },
+    {
+      "name": "ci_scripts",
+      "paths": ["ci/"],
+      "commands": [
+        ["bash", "-lc", "bash -n ci/build.sh"]
+      ]
+    }
+  ]
+}
