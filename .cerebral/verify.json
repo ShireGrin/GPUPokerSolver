@@ -14,5 +14,16 @@
         ["bash", "-lc", "bash -n ci/build.sh"]
       ]
     }
-  ]
+  ],
+  "language": "cpp",
+  "timeout_min": 45,
+  "stages": {
+    "validate": [
+      "qmake -o /tmp/ci-Makefile GPUPokerSolver.pro",
+      "export PYTHONPYCACHEPREFIX=$(mktemp -d) && find scripts src/resources/python database -name '*.py' -print0 | xargs -0 -r python3 -m py_compile"
+    ],
+    "build": [
+      "mkdir -p build-ci && cd build-ci && qmake ../GPUPokerSolver.pro && make -j$(nproc)"
+    ]
+  }
 }
