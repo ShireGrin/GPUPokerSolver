@@ -435,7 +435,7 @@ void HipPCfrSolver::selectActiveDevices() {
         }
     }
 
-    telemetry_multi_gpu_requested = (requested > 1);
+    telemetry_multi_gpu_requested = explicit_multi || (requested > 1);
 
     if (explicit_multi && visible < 2) {
         telemetry_fallback_reason = "only 1 HIP device visible";
