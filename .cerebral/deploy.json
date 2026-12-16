@@ -1,3 +1,7 @@
 {
-  "kind": "none"
+  "kind": "build-ssh",
+  "host": "local-host",
+  "path": "/home/shire/Programs/GPUPokerSolver",
+  "branch": "master",
+  "script": "ci/build.sh"
 }
