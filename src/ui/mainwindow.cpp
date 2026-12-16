@@ -5,6 +5,8 @@
 #include <QFileDialog>
 #include <QTimer>
 #include <QComboBox>
+#include <QSpinBox>
+#include <QHBoxLayout>
 #include <sstream>
 #include <QDesktopServices>
 #include "include/tools/utils.h"
@@ -34,6 +36,22 @@
 #endif
 
 QSTextEdit* MainWindow::s_textEdit = 0;
+
+GpuLaunchOptions MainWindow::currentGpuLaunchOptions() const
+{
+#ifdef USE_GPU_HIP
+    if (gpuMultiModeComboBox) {
+        GpuLaunchOptions opts;
+        int modeValue = gpuMultiModeComboBox->currentData().toInt();
+        opts.mode = static_cast<GpuLaunchMode>(modeValue);
+        if (opts.mode == GpuLaunchMode::MultiCount) {
+            opts.device_count = gpuMultiDeviceCountSpinBox ? gpuMultiDeviceCountSpinBox->value() : 1;
+        }
+        return opts;
+    }
+#endif
+    return GpuLaunchOptions{};
+}
 
 MainWindow::MainWindow(QWidget *parent) :
     QMainWindow(parent),
@@ -191,6 +209,49 @@ MainWindow::MainWindow(QWidget *parent) :
             this->statusBar()->addPermanentWidget(gpuStatusLabel);
         }
 
+        // M3b: code-only GPU launch mode selector row.
+        {
+            gpuModeRow = new QWidget(this);
+            QHBoxLayout* modeLayout = new QHBoxLayout(gpuModeRow);
+            modeLayout->setContentsMargins(0, 0, 0, 0);
+            QLabel* modeLabel = new QLabel(tr("GPU mode:"), gpuModeRow);
+            modeLayout->addWidget(modeLabel);
+            gpuMultiModeComboBox = new QComboBox(gpuModeRow);
+            gpuMultiModeComboBox->addItem(tr("Env default (GPUPOKER_MULTI_GPU)"), static_cast<int>(GpuLaunchMode::Environment));
+            gpuMultiModeComboBox->addItem(tr("Single GPU"), static_cast<int>(GpuLaunchMode::Single));
+            gpuMultiModeComboBox->addItem(tr("All compatible GPUs"), static_cast<int>(GpuLaunchMode::MultiAll));
+            gpuMultiModeComboBox->addItem(tr("Custom count"), static_cast<int>(GpuLaunchMode::MultiCount));
+            gpuMultiModeComboBox->setCurrentIndex(0);
+            modeLayout->addWidget(gpuMultiModeComboBox);
+            gpuMultiDeviceCountSpinBox = new QSpinBox(gpuModeRow);
+            gpuMultiDeviceCountSpinBox->setMinimum(1);
+            gpuMultiDeviceCountSpinBox->setMaximum(8);
+            gpuMultiDeviceCountSpinBox->setValue(2);
+            gpuMultiDeviceCountSpinBox->setVisible(false);
+            modeLayout->addWidget(gpuMultiDeviceCountSpinBox);
+            const QString modeTip = tr(
+                "GPUPOKER_MULTI_GPU remains the default when Env default is selected "
+                "(unset/0 = single GPU, 1/all/N = request multi-GPU).\n"
+                "An explicit non-env selection overrides the env var.\n"
+                "Changes take effect on the next solve (solver options are read at construction).\n"
+                "Selection is session-only (no QSettings persistence); Env default preserves run.sh behavior.");
+            gpuMultiModeComboBox->setToolTip(modeTip);
+            gpuMultiDeviceCountSpinBox->setToolTip(modeTip);
+            modeLabel->setToolTip(modeTip);
+            connect(gpuMultiModeComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                    this, [this](int index){
+                GpuLaunchMode mode = static_cast<GpuLaunchMode>(this->gpuMultiModeComboBox->itemData(index).toInt());
+                if (this->gpuMultiDeviceCountSpinBox)
+                    this->gpuMultiDeviceCountSpinBox->setVisible(mode == GpuLaunchMode::MultiCount);
+            });
+            gpuModeRow->setVisible(false);
+            if (this->centralWidget() && this->centralWidget()->layout()) {
+                this->centralWidget()->layout()->addWidget(gpuModeRow);
+            } else {
+                this->statusBar()->addPermanentWidget(gpuModeRow);
+            }
+        }
+
         QTimer* gpuStatusTimer = new QTimer(this);
         gpuStatusTimer->setInterval(750);
         connect(gpuStatusTimer, &QTimer::timeout, this, [this]() {
@@ -199,6 +260,13 @@ MainWindow::MainWindow(QWidget *parent) :
             PokerSolver* ps = qSolverJob ? qSolverJob->get_solver() : nullptr;
             auto solver = ps ? ps->get_solver() : nullptr;
             if (solver) snap = solver->getGpuTelemetrySnapshot();
+            if (solver && (!snap.available || snap.devices.empty())) {
+                const QString idleTxt = tr("GPU: idle");
+                const QString idleTip = tr("No active GPU solver telemetry (idle).");
+                if (this->gpuStatusLabel->text() != idleTxt) this->gpuStatusLabel->setText(idleTxt);
+                if (this->gpuStatusLabel->toolTip() != idleTip) this->gpuStatusLabel->setToolTip(idleTip);
+                return;
+            }
             if (!snap.available || snap.devices.empty()) return;
 
             QString txt;
@@ -256,7 +324,9 @@ MainWindow::MainWindow(QWidget *parent) :
     connect(this->ui->solverTypeComboBox, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int index){
         SolverEngine selectedSolver = static_cast<SolverEngine>(this->ui->solverTypeComboBox->itemData(index).toInt());
-        this->ui->gpuFp16CheckBox->setVisible(selectedSolver == SolverEngine::GPU_HIP);
+        bool isHip = (selectedSolver == SolverEngine::GPU_HIP);
+        this->ui->gpuFp16CheckBox->setVisible(isHip);
+        if (this->gpuModeRow) this->gpuModeRow->setVisible(isHip);
     });
     // Trigger it once to set initial state
     emit this->ui->solverTypeComboBox->currentIndexChanged(this->ui->solverTypeComboBox->currentIndex());
@@ -779,6 +849,7 @@ void MainWindow::on_buttonSolve_clicked()
 
     int selectedSolver = this->ui->solverTypeComboBox->currentData().toInt();
     qSolverJob->engineType = static_cast<SolverEngine>(selectedSolver);
+    qSolverJob->gpuLaunchOptions = currentGpuLaunchOptions();
     qSolverJob->max_iteration = ui->iterationText->text().toInt();
     qSolverJob->accuracy = ui->exploitabilityText->text().toFloat();
     qSolverJob->print_interval = ui->logIntervalText->text().toInt();
@@ -1343,6 +1414,7 @@ void MainWindow::on_loadSolveButton_clicked()
         int threads = this->ui->threadsText->text().toInt();
         int selectedSolver = this->ui->solverTypeComboBox->currentData().toInt();
         this->qSolverJob->engineType = static_cast<SolverEngine>(selectedSolver);
+        this->qSolverJob->gpuLaunchOptions = currentGpuLaunchOptions();
         this->qSolverJob->max_iteration = this->ui->iterationText->text().toInt();
         this->qSolverJob->accuracy = this->ui->exploitabilityText->text().toFloat();
         this->qSolverJob->print_interval = this->ui->logIntervalText->text().toInt();

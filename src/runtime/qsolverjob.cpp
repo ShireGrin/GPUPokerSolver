@@ -52,7 +52,8 @@ void QSolverJob::run()
                     this->use_isomorphism,
                     this->use_halffloats,
                     this->thread_number,
-                    this->engineType
+                    this->engineType,
+                    this->gpuLaunchOptions
                 );
                 this->ps_holdem.get_solver()->load_solve_from_file(this->solve_filepath);
                 if (this->loaded_exploitability >= 0.0) {
@@ -72,7 +73,8 @@ void QSolverJob::run()
                     this->use_isomorphism,
                     this->use_halffloats,
                     this->thread_number,
-                    this->engineType
+                    this->engineType,
+                    this->gpuLaunchOptions
                 );
                 this->ps_shortdeck.get_solver()->load_solve_from_file(this->solve_filepath);
                 if (this->loaded_exploitability >= 0.0) {
@@ -165,7 +167,8 @@ void QSolverJob::solving(){
                 this->use_isomorphism,
                 this->use_halffloats,
                 this->thread_number,
-                this->engineType
+                this->engineType,
+                this->gpuLaunchOptions
             );
             this->reapplyLockedStrategies();
             this->ps_holdem.train();
@@ -183,7 +186,8 @@ void QSolverJob::solving(){
                 this->use_isomorphism,
                 this->use_halffloats,
                 this->thread_number,
-                this->engineType
+                this->engineType,
+                this->gpuLaunchOptions
             );
             this->reapplyLockedStrategies();
             this->ps_shortdeck.train();

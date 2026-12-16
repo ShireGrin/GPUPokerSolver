@@ -15,6 +15,10 @@
 #include "include/ui/rangeselectortablemodel.h"
 #include "include/ui/rangeselectortabledelegate.h"
 #include "include/globals.h"
+#include "include/solver/GpuLaunchOptions.h"
+
+class QComboBox;
+class QSpinBox;
 
 namespace Ui {
 class MainWindow;
@@ -88,6 +92,10 @@ private:
     PreflopSolverWindow* preflopSolverWindow = nullptr;
     int selectedSolver = 0;
     QLabel* gpuStatusLabel = nullptr;
+    QWidget* gpuModeRow = nullptr;
+    QComboBox* gpuMultiModeComboBox = nullptr;
+    QSpinBox* gpuMultiDeviceCountSpinBox = nullptr;
+    GpuLaunchOptions currentGpuLaunchOptions() const;
     int m_currentParentSolveId = -1;
     int m_currentHandId = -1;
     bool m_hasNodeLocks = false;

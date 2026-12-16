@@ -118,7 +118,7 @@ const shared_ptr<GameTree> &PokerSolver::getGameTree() const {
 }
 
 void PokerSolver::buildSolverOnly(string p1_range, string p2_range, string boards, string log_file, int iteration_number,
-                        int print_interval, string algorithm,int warmup,float accuracy,bool use_isomorphism, int use_halffloats, int threads, SolverEngine engineType) {
+                        int print_interval, string algorithm,int warmup,float accuracy,bool use_isomorphism, int use_halffloats, int threads, SolverEngine engineType, GpuLaunchOptions gpu_launch_options) {
     string player1RangeStr = p1_range;
     string player2RangeStr = p2_range;
 
@@ -195,6 +195,7 @@ void PokerSolver::buildSolverOnly(string p1_range, string p2_range, string board
                     , algorithm
                     , accuracy
                     , (use_halffloats > 0)
+                    , gpu_launch_options
                     );
             #else
             // Fallback: If they select GPU in the UI but the binary was compiled without GPU support

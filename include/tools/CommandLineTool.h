@@ -9,6 +9,7 @@
 #include <iostream>
 #include <fstream>
 #include "include/runtime/PokerSolver.h"
+#include "include/solver/GpuLaunchOptions.h"
 #include "include/nodes/GameTreeNode.h"
 
 using namespace std;
@@ -45,6 +46,7 @@ private:
     int print_interval=10;
     int dump_rounds = 1;
     SolverEngine engine;
+    GpuLaunchOptions gpu_launch_options;
     shared_ptr<GameTreeBuildingSettings> gtbs;
 
     void printNodeIds(const shared_ptr<GameTreeNode>& node, int depth);

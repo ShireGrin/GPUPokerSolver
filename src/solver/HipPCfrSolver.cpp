@@ -31,7 +31,8 @@ HipPCfrSolver::HipPCfrSolver(
         std::string logfile,
         std::string trainer,
         float accuracy,
-        bool use_fp16
+        bool use_fp16,
+        GpuLaunchOptions gpu_launch_options
         )
     : PCfrSolver(
                 tree, range1, range2, initial_board, compairer, deck,
@@ -42,6 +43,7 @@ HipPCfrSolver::HipPCfrSolver(
 {
 
     this->use_fp16 = use_fp16;
+    this->gpu_launch_options_ = gpu_launch_options;
 
     // Build flat GPU state representations
     buildGpuStates();
@@ -349,7 +351,7 @@ void HipPCfrSolver::refreshGpuTelemetrySnapshot(bool query_vram) {
     snap.multi_gpu_active = (active_device_count > 1);
     snap.fallback_active = telemetry_multi_gpu_requested && active_device_count <= 1;
     snap.fallback_reason = telemetry_fallback_reason;
-    snap.available = (telemetry_visible_device_count > 0);
+    snap.available = !device_buffers.empty() && telemetry_visible_device_count > 0;
 
     for (int d = 0; d < (int)device_buffers.size(); ++d) {
         const DeviceBuffers& dev = device_buffers[d];
@@ -393,30 +395,61 @@ void HipPCfrSolver::selectActiveDevices() {
     if (visible < 1) visible = 1;
     telemetry_visible_device_count = visible;
 
-    // Parse GPUPOKER_MULTI_GPU. Default (unset) => single device.
+    // M3b: resolve requested device count from explicit mode first, then env.
     int requested = 1;
-    const char* env = std::getenv("GPUPOKER_MULTI_GPU");
-    if (env && env[0] != '\0') {
-        std::string val(env);
-        std::string lower = val;
-        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-        if (lower == "1" || lower == "true" || lower == "all") {
+    const char* mode_name = "env";
+    bool explicit_multi = false;
+    switch (gpu_launch_options_.mode) {
+        case GpuLaunchMode::Single:
+            requested = 1;
+            mode_name = "single";
+            break;
+        case GpuLaunchMode::MultiAll:
             requested = visible;
-        } else {
-            char* end = nullptr;
-            long parsed = std::strtol(val.c_str(), &end, 10);
-            if (end && *end == '\0' && parsed > 1) requested = (int)parsed;
+            mode_name = "all";
+            explicit_multi = true;
+            break;
+        case GpuLaunchMode::MultiCount:
+            requested = std::max(1, gpu_launch_options_.device_count);
+            mode_name = "count";
+            explicit_multi = (requested > 1);
+            break;
+        case GpuLaunchMode::Environment:
+        default: {
+            // Parse GPUPOKER_MULTI_GPU. Default (unset) => single device.
+            const char* env = std::getenv("GPUPOKER_MULTI_GPU");
+            if (env && env[0] != '\0') {
+                std::string val(env);
+                std::string lower = val;
+                std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+                if (lower == "1" || lower == "true" || lower == "all") {
+                    requested = visible;
+                } else {
+                    char* end = nullptr;
+                    long parsed = std::strtol(val.c_str(), &end, 10);
+                    if (end && *end == '\0' && parsed > 1) requested = (int)parsed;
+                }
+            }
+            mode_name = "env";
+            break;
         }
     }
 
     telemetry_multi_gpu_requested = (requested > 1);
 
+    if (explicit_multi && visible < 2) {
+        telemetry_fallback_reason = "only 1 HIP device visible";
+    }
+
     if (requested <= 1 || visible < 2) {
         active_device_count = 1;
         // Normal single-GPU mode (unset/0/1 device) is NOT a fallback.
-        qDebug().noquote() << "M3: multi-GPU selection requested=" << (telemetry_multi_gpu_requested ? "multi" : "single")
+        qDebug().noquote() << "M3: multi-GPU selection mode=" << mode_name
+                           << "requested=" << requested
+                           << (telemetry_multi_gpu_requested ? "multi" : "single")
                            << "visible=" << visible << "active=" << active_device_count
-                           << "ids=[0]";
+                           << "ids=[0]"
+                           << (telemetry_fallback_reason.empty() ? QString() : ("fallback=" + QString::fromStdString(telemetry_fallback_reason)));
         refreshGpuTelemetrySnapshot(false);
         return;
     }
@@ -483,7 +516,9 @@ void HipPCfrSolver::selectActiveDevices() {
                        << "device(s) [" << ids << "] arch=" << arch0;
 
     // M3: selection/fallback summary.
-    qDebug().noquote() << "M3: multi-GPU selection requested=" << (telemetry_multi_gpu_requested ? "multi" : "single")
+    qDebug().noquote() << "M3: multi-GPU selection mode=" << mode_name
+                       << "requested=" << requested
+                       << (telemetry_multi_gpu_requested ? "multi" : "single")
                        << "visible=" << visible << "active=" << active_device_count
                        << "ids=[" << ids << "]"
                        << (telemetry_fallback_reason.empty() ? QString() : ("fallback=" + QString::fromStdString(telemetry_fallback_reason)));
@@ -840,7 +875,15 @@ void HipPCfrSolver::allocateDeviceMemory() {
         }
     }
 
-    reportGpuMemory("Post-Allocation Baseline");
+    // M3b: per-device post-allocation baseline when multi-GPU; single line otherwise.
+    if (active_device_count > 1) {
+        for (auto& dev : device_buffers) {
+            hip_initialize_device(dev.device_id);
+            reportGpuMemory("Post-Allocation Baseline (device " + std::to_string(dev.device_id) + ")");
+        }
+    } else {
+        reportGpuMemory("Post-Allocation Baseline");
+    }
     refreshGpuTelemetrySnapshot(true);
 }
 
@@ -888,6 +931,9 @@ void HipPCfrSolver::freeDeviceMemory() {
         dev.d_utilities_boundary = nullptr;
     }
     device_buffers.clear();
+    active_device_count = 1;
+    telemetry_multi_gpu_requested = false;
+    telemetry_fallback_reason.clear();
     refreshGpuTelemetrySnapshot(false);
 }
 

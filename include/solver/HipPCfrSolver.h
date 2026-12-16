@@ -17,6 +17,7 @@
 #include <QDebug>
 
 #include "include/solver/GpuTypes.h"
+#include "include/solver/GpuLaunchOptions.h"
 
 class HipPCfrSolver : public PCfrSolver {
     public:
@@ -32,7 +33,8 @@ class HipPCfrSolver : public PCfrSolver {
             std::string logfile,
             std::string trainer,
             float accuracy,
-            bool use_fp16
+            bool use_fp16,
+            GpuLaunchOptions gpu_launch_options = {}
         );
         virtual ~HipPCfrSolver();
 
@@ -65,6 +67,9 @@ class HipPCfrSolver : public PCfrSolver {
         void calculateEvs();
 
         bool use_fp16 = true;
+
+        // M3b: explicit GPU launch mode/device-count selection.
+        GpuLaunchOptions gpu_launch_options_;
 
         // Flat state and memory maps
         std::vector<GpuState> h_states;

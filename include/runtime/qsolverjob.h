@@ -11,6 +11,7 @@
 #include <QSettings>
 #include <QDateTime>
 #include "include/globals.h"
+#include "include/solver/GpuLaunchOptions.h"
 
 class QSolverJob : public QThread
 {
@@ -81,5 +82,6 @@ public:
     void reapplyLockedStrategies();
 
     SolverEngine engineType = SolverEngine::GPU_HIP;
+    GpuLaunchOptions gpuLaunchOptions;
 };
 #endif // QSOLVERJOB_H
