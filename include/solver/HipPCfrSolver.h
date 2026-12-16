@@ -71,43 +71,44 @@ class HipPCfrSolver : public PCfrSolver {
         std::vector<float> h_cum_strategies;
         std::vector<uint8_t> h_locked;
 
-        // Device pointers
-        GpuState* d_states = nullptr;
-        void* d_regrets = nullptr;         // float* or __half*
-        void* d_cum_strategies = nullptr;  // float* or __half*
-        uint8_t* d_locked = nullptr;
-        void* d_reach_probs_in = nullptr;
-        void* d_root_reach_probs = nullptr;
-        void* d_reach_probs_out = nullptr;
+        // M1: per-device buffers. M1 uses exactly one entry (device_id 0);
+        // M2 will add one entry per participating GPU and slice level ranges
+        // across them with host-staged boundary exchange.
+        struct DeviceBuffers {
+            int device_id = 0;
+            GpuState* d_states = nullptr;
+            void* d_regrets = nullptr;         // float* or __half*
+            void* d_cum_strategies = nullptr;  // float* or __half*
+            uint8_t* d_locked = nullptr;
+            void* d_reach_probs_in = nullptr;
+            void* d_root_reach_probs = nullptr;
+            void* d_reach_probs_out = nullptr;
+            void* d_leaf_utilities = nullptr;
+            void* d_utilities_in = nullptr;
+            void* d_utilities_out = nullptr;
+            int* d_level_starts = nullptr;
+            int* d_level_counts = nullptr;
+            float* d_dcfr_coeffs = nullptr;   // [alpha_coef, strategy_coef]
+            ShowdownPrecalc* d_showdowns = nullptr;
+            GpuShowdownComb* d_showdown_combs = nullptr;
+            GpuRangeCard* d_range_cards_0 = nullptr;
+            GpuRangeCard* d_range_cards_1 = nullptr;
+            int* d_p0_to_p1_map = nullptr;
+            int* d_p1_to_p0_map = nullptr;
+            hipStream_t stream = nullptr;
+            hipGraph_t graph = nullptr;
+            hipGraphExec_t graph_exec = nullptr;
+            bool graph_created = false;
+        };
+
         int total_leaf_nodes = 0;
-        void* d_leaf_utilities = nullptr;
-        void* d_utilities_in = nullptr;
-        void* d_utilities_out = nullptr;
-
-        int* d_level_starts = nullptr;
-        int* d_level_counts = nullptr;
         std::vector<std::pair<int, int>> h_sd_levels; // {sd_start, sd_count} per level
-        float* d_dcfr_coeffs = nullptr;   // [alpha_coef, strategy_coef]
-
 
         std::vector<ShowdownPrecalc> h_showdowns;
         std::vector<GpuShowdownComb> h_showdown_combs;
 
-        ShowdownPrecalc* d_showdowns = nullptr;
-        GpuShowdownComb* d_showdown_combs = nullptr;
-
-        // Card data for blocker calculations
-        GpuRangeCard* d_range_cards_0 = nullptr;
-        GpuRangeCard* d_range_cards_1 = nullptr;
-
-        int* d_p0_to_p1_map = nullptr;
-        int* d_p1_to_p0_map = nullptr; 
-
-
-    protected:
-        hipStream_t compute_stream = nullptr;
-        hipGraph_t hip_graph = nullptr;
-        hipGraphExec_t hip_graph_exec = nullptr;
-        bool graph_created = false;
+        // M1: single device; M2 will partition levels across devices.
+        std::vector<DeviceBuffers> device_buffers;
+        int active_device_count = 1;
 
 };

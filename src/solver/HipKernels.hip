@@ -45,10 +45,10 @@ __device__ inline void write_val(T* arr, int idx, float val) {
 
 extern "C" {
 
-    bool hip_initialize_device() { hipError_t err = hipSetDevice(0); return err == hipSuccess; }
+    bool hip_initialize_device(int device) { hipError_t err = hipSetDevice(device); return err == hipSuccess; }
 
     // M0: enumerate HIP devices. Does NOT change the current device selection
-    // (hip_initialize_device still pins device 0).
+    // (hip_initialize_device now selects the requested device explicitly).
     int hip_get_device_count() {
         int count = 0;
         hipError_t err = hipGetDeviceCount(&count);
@@ -74,22 +74,56 @@ extern "C" {
         return true;
     }
 
-    void* hip_allocate_device(size_t size) { 
-        void* ptr = nullptr; 
-        hipError_t err = hipMalloc(&ptr, size); 
+    void* hip_allocate_device(size_t size, int device) {
+        void* ptr = nullptr;
+        hipError_t serr = hipSetDevice(device);
+        if (serr != hipSuccess) {
+            printf("hipSetDevice(%d) failed in hip_allocate_device! Error %d\n", device, (int)serr);
+            return nullptr;
+        }
+        hipError_t err = hipMalloc(&ptr, size);
         if (err != hipSuccess) {
             printf("GPU Memory Allocation Failed for %zu bytes! Error %d\n", size, (int)err);
         }
-        return ptr; 
+        return ptr;
     }
 
-    void hip_free_device(void* ptr) { if (ptr) hipFree(ptr); }
+    void hip_free_device(void* ptr, int device) {
+        if (!ptr) return;
+        hipError_t serr = hipSetDevice(device);
+        if (serr != hipSuccess) {
+            printf("hipSetDevice(%d) failed in hip_free_device! Error %d\n", device, (int)serr);
+            return;
+        }
+        hipFree(ptr);
+    }
 
-    void hip_copy_to_device(void* dst, const void* src, size_t size) { hipMemcpy(dst, src, size, hipMemcpyHostToDevice); }
+    void hip_copy_to_device(void* dst, const void* src, size_t size, int device) {
+        hipError_t serr = hipSetDevice(device);
+        if (serr != hipSuccess) {
+            printf("hipSetDevice(%d) failed in hip_copy_to_device! Error %d\n", device, (int)serr);
+            return;
+        }
+        hipMemcpy(dst, src, size, hipMemcpyHostToDevice);
+    }
 
-    void hip_copy_to_host(void* dst, const void* src, size_t size) { hipMemcpy(dst, src, size, hipMemcpyDeviceToHost); }
+    void hip_copy_to_host(void* dst, const void* src, size_t size, int device) {
+        hipError_t serr = hipSetDevice(device);
+        if (serr != hipSuccess) {
+            printf("hipSetDevice(%d) failed in hip_copy_to_host! Error %d\n", device, (int)serr);
+            return;
+        }
+        hipMemcpy(dst, src, size, hipMemcpyDeviceToHost);
+    }
 
-    void hip_memset_device(void* ptr, int value, size_t size) { hipMemset(ptr, value, size); }
+    void hip_memset_device(void* ptr, int value, size_t size, int device) {
+        hipError_t serr = hipSetDevice(device);
+        if (serr != hipSuccess) {
+            printf("hipSetDevice(%d) failed in hip_memset_device! Error %d\n", device, (int)serr);
+            return;
+        }
+        hipMemset(ptr, value, size);
+    }
 
 }
 
