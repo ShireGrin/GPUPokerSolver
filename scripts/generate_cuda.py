@@ -2,6 +2,7 @@
 import os
 import re
 
+
 def process_file(src_path, dst_path):
     if not os.path.exists(src_path):
         print(f"Skipping {src_path} (not found)")
@@ -15,6 +16,9 @@ def process_file(src_path, dst_path):
     content = content.replace('<hip/hip_runtime.h>', '<cuda_runtime.h>')
     content = content.replace('<hip/hip_fp16.h>', '<cuda_fp16.h>')
     content = content.replace('include/solver/HipPCfrSolver.h', 'include/solver/CudaPCfrSolver.h')
+    content = content.replace('include/solver/HipSymbols.h', 'include/solver/CudaSymbols.h')
+    content = content.replace('solver/HipSymbols.h', 'solver/CudaSymbols.h')
+    content = content.replace('"HipSymbols.h"', '"CudaSymbols.h"')
     
     # Platform defines
     content = content.replace('__HIP_PLATFORM_AMD__', '__HIP_PLATFORM_NVIDIA__')
@@ -65,7 +69,8 @@ def main():
     files_to_convert = [
         ('src/solver/HipKernels.hip', 'src/solver/CudaKernels.cu'),
         ('src/solver/HipPCfrSolver.cpp', 'src/solver/CudaPCfrSolver.cpp'),
-        ('include/solver/HipPCfrSolver.h', 'include/solver/CudaPCfrSolver.h')
+        ('include/solver/HipPCfrSolver.h', 'include/solver/CudaPCfrSolver.h'),
+        ('include/solver/HipSymbols.h', 'include/solver/CudaSymbols.h')
     ]
     
     for src, dst in files_to_convert:
