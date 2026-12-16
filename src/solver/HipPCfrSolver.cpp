@@ -334,13 +334,64 @@ void HipPCfrSolver::setupShowdowns() {
     }
 }
 
+// M3: copy-on-read telemetry snapshot accessor.
+GpuTelemetrySnapshot HipPCfrSolver::getGpuTelemetrySnapshot() const {
+    std::lock_guard<std::mutex> lock(telemetry_mutex);
+    return telemetry_snapshot;
+}
+
+// M3: rebuild the read-only telemetry snapshot from current solver state.
+void HipPCfrSolver::refreshGpuTelemetrySnapshot(bool query_vram) {
+    GpuTelemetrySnapshot snap;
+    snap.multi_gpu_requested = telemetry_multi_gpu_requested;
+    snap.visible_device_count = telemetry_visible_device_count;
+    snap.active_device_count = active_device_count;
+    snap.multi_gpu_active = (active_device_count > 1);
+    snap.fallback_active = telemetry_multi_gpu_requested && active_device_count <= 1;
+    snap.fallback_reason = telemetry_fallback_reason;
+    snap.available = (telemetry_visible_device_count > 0);
+
+    for (int d = 0; d < (int)device_buffers.size(); ++d) {
+        const DeviceBuffers& dev = device_buffers[d];
+        GpuDeviceTelemetry t;
+        t.device_id = dev.device_id;
+        char name[256] = {0};
+        char arch[128] = {0};
+        size_t vram_total = 0;
+        if (hip_get_device_info(dev.device_id, name, sizeof(name), arch, sizeof(arch), &vram_total)) {
+            t.name = name;
+            t.arch = arch;
+            t.vram_total_gb = (double)vram_total / (1024.0 * 1024.0 * 1024.0);
+        }
+        if (query_vram && hip_initialize_device(dev.device_id)) {
+            size_t free_byte = 0, total_byte = 0;
+            if (hipMemGetInfo(&free_byte, &total_byte) == hipSuccess) {
+                t.vram_free_gb = (double)free_byte / (1024.0 * 1024.0 * 1024.0);
+                t.vram_used_gb = (double)(total_byte - free_byte) / (1024.0 * 1024.0 * 1024.0);
+            }
+        }
+        t.level_begin = dev.level_begin;
+        t.level_end = dev.level_end;
+        t.graph_forward_created = dev.graph_forward_created;
+        t.graph_backward_created = dev.graph_backward_created;
+        t.graph_created = dev.graph_created;
+        snap.devices.push_back(t);
+    }
+
+    std::lock_guard<std::mutex> lock(telemetry_mutex);
+    telemetry_snapshot = snap;
+}
+
 // M2a: contiguous BFS level-range partition across same-arch HIP devices.
 void HipPCfrSolver::selectActiveDevices() {
     active_device_count = 1;
     device_buffers.clear();
+    telemetry_fallback_reason.clear();
+    telemetry_multi_gpu_requested = false;
 
     int visible = hip_get_device_count();
     if (visible < 1) visible = 1;
+    telemetry_visible_device_count = visible;
 
     // Parse GPUPOKER_MULTI_GPU. Default (unset) => single device.
     int requested = 1;
@@ -358,8 +409,15 @@ void HipPCfrSolver::selectActiveDevices() {
         }
     }
 
+    telemetry_multi_gpu_requested = (requested > 1);
+
     if (requested <= 1 || visible < 2) {
         active_device_count = 1;
+        // Normal single-GPU mode (unset/0/1 device) is NOT a fallback.
+        qDebug().noquote() << "M3: multi-GPU selection requested=" << (telemetry_multi_gpu_requested ? "multi" : "single")
+                           << "visible=" << visible << "active=" << active_device_count
+                           << "ids=[0]";
+        refreshGpuTelemetrySnapshot(false);
         return;
     }
 
@@ -368,7 +426,9 @@ void HipPCfrSolver::selectActiveDevices() {
     size_t vram0 = 0;
     if (!hip_get_device_info(0, nullptr, 0, arch0, sizeof(arch0), &vram0)) {
         qWarning() << "M2a: failed to query device 0 arch; falling back to single device.";
+        telemetry_fallback_reason = "failed to query device 0 arch";
         active_device_count = 1;
+        refreshGpuTelemetrySnapshot(false);
         return;
     }
 
@@ -391,14 +451,18 @@ void HipPCfrSolver::selectActiveDevices() {
 
     if ((int)compatible.size() < 2) {
         qWarning() << "M2a: fewer than 2 same-arch compatible GPUs; falling back to single device.";
+        telemetry_fallback_reason = "fewer than 2 same-arch compatible GPUs";
         active_device_count = 1;
+        refreshGpuTelemetrySnapshot(false);
         return;
     }
 
     int count = std::min((int)compatible.size(), (int)num_levels);
     if (count < 2) {
         qWarning() << "M2a: not enough BFS levels to partition across GPUs; falling back to single device.";
+        telemetry_fallback_reason = "not enough BFS levels to partition across GPUs";
         active_device_count = 1;
+        refreshGpuTelemetrySnapshot(false);
         return;
     }
 
@@ -417,6 +481,13 @@ void HipPCfrSolver::selectActiveDevices() {
     }
     qDebug().noquote() << "M2a: multi-GPU enabled; selected" << active_device_count
                        << "device(s) [" << ids << "] arch=" << arch0;
+
+    // M3: selection/fallback summary.
+    qDebug().noquote() << "M3: multi-GPU selection requested=" << (telemetry_multi_gpu_requested ? "multi" : "single")
+                       << "visible=" << visible << "active=" << active_device_count
+                       << "ids=[" << ids << "]"
+                       << (telemetry_fallback_reason.empty() ? QString() : ("fallback=" + QString::fromStdString(telemetry_fallback_reason)));
+    refreshGpuTelemetrySnapshot(false);
 }
 
 void HipPCfrSolver::computeLevelPartition() {
@@ -742,9 +813,35 @@ void HipPCfrSolver::allocateDeviceMemory() {
             if (dev.d_level_counts) hip_copy_to_device(dev.d_level_counts, h_level_counts.data(), h_level_counts.size() * sizeof(int), device_id);
         }
         dev.d_dcfr_coeffs = (float*)hip_allocate_device(2 * sizeof(float), device_id);
+
+        // M3: per-device partition/allocation summary.
+        {
+            char dname[256] = {0};
+            char darch[128] = {0};
+            size_t dvram = 0;
+            hip_get_device_info(dev.device_id, dname, sizeof(dname), darch, sizeof(darch), &dvram);
+            size_t slice_bytes = (size_t)slab_count * sizeof(GpuState)
+                + 2 * local_train_bytes + local_locked_bytes
+                + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+                + (d == 0 ? (size_t)total_node_data_size * sizeof(float) : 0)
+                + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
+                + h_showdown_combs.size() * sizeof(GpuShowdownComb)
+                + (ranges[0].size() + ranges[1].size()) * sizeof(GpuRangeCard)
+                + (ranges[0].size() + ranges[1].size()) * sizeof(int)
+                + 2 * h_levels.size() * sizeof(int)
+                + 2 * sizeof(float);
+            double slice_mib = (double)slice_bytes / (1024.0 * 1024.0);
+            qDebug().noquote() << "M3: device" << dev.device_id << dname << "arch=" << darch
+                               << "levels" << dev.level_begin << ".." << dev.level_end - 1
+                               << "slice=" << QString::number(slice_mib, 'f', 1) << "MiB ("
+                               << QString::number(slice_mib / 1024.0, 'f', 2) << "GiB)"
+                               << "graph_fwd=" << (dev.graph_forward_created ? "yes" : "no")
+                               << "graph_bwd=" << (dev.graph_backward_created ? "yes" : "no");
+        }
     }
 
     reportGpuMemory("Post-Allocation Baseline");
+    refreshGpuTelemetrySnapshot(true);
 }
 
 void HipPCfrSolver::freeDeviceMemory() {
@@ -791,6 +888,7 @@ void HipPCfrSolver::freeDeviceMemory() {
         dev.d_utilities_boundary = nullptr;
     }
     device_buffers.clear();
+    refreshGpuTelemetrySnapshot(false);
 }
 
 void HipPCfrSolver::copyToDevice() {
@@ -1055,6 +1153,7 @@ void HipPCfrSolver::train() {
         hipStreamEndCapture(dev.stream, &dev.graph);
         hipGraphInstantiate(&dev.graph_exec, dev.graph, nullptr, nullptr, 0);
         dev.graph_created = true;
+        refreshGpuTelemetrySnapshot(false);
     }
 
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -1268,6 +1367,7 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
         qDebug().noquote() << "M2b: captured forward+backward graphs for device" << dev.device_id
                            << "(levels" << dev.level_begin << ".." << dev.level_end - 1 << ")";
     }
+    refreshGpuTelemetrySnapshot(false);
     return true;
 }
 
@@ -1378,6 +1478,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
     bool use_graphs = captureMultiDeviceGraphs();
     if (!use_graphs) {
         qWarning() << "M2b: per-device graph capture unavailable; using M2a manual multi-device loops.";
+        refreshGpuTelemetrySnapshot(false);
     }
 
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -1750,10 +1851,67 @@ void HipPCfrSolver::printExpectedVramUsage() {
     double free_gb = static_cast<double>(free_byte) / (1024.0 * 1024.0 * 1024.0);
     double threshold_gb = free_gb * 0.95;
 
-    if (total_gb > threshold_gb) {
+    if (active_device_count > 1) {
+        // M3: whole-tree estimate is NOT the per-device footprint in multi-GPU
+        // mode. Per-device slice check below is authoritative; only warn here.
+        if (total_gb > threshold_gb) {
+            qDebug().noquote() << "M3: note - single-GPU whole-tree estimate (" << total_gb
+                               << " GB) exceeds device 0 free VRAM cap (" << threshold_gb
+                               << " GB); checking per-device slices instead.";
+        }
+    } else if (total_gb > threshold_gb) {
         std::cerr << "CRITICAL WARNING: Expected VRAM allocation exceeds a safe operating threshold (95% of free VRAM)!\n";
         std::cerr << "Required: " << total_gb << " GB, Available Cap: " << threshold_gb << " GB\n\n";
         exit(-1);
+    }
+
+    // M3: per-device slice VRAM prediction when multi-device is active.
+    if (active_device_count > 1) {
+        qDebug().noquote() << "==================================================";
+        qDebug().noquote() << "     M3 PER-DEVICE VRAM SLICE PREDICTION        ";
+        qDebug().noquote() << "==================================================";
+        for (int d = 0; d < active_device_count; ++d) {
+            const DeviceBuffers& dev = device_buffers[d];
+            size_t local_train_bytes = (size_t)std::max(1, dev.local_trainable_size) * precision_size;
+            size_t local_locked_bytes = (size_t)std::max(1, (dev.local_trainable_size + 7) / 8);
+            size_t reach_bytes = (size_t)std::max(1, dev.local_max_level_size) * total_node_data_size * sizeof(float);
+            size_t util_bytes = (size_t)std::max(1, dev.local_max_level_size) * total_node_data_size * sizeof(float);
+            size_t leaf_bytes = (size_t)std::max(1, dev.local_leaf_count) * total_node_data_size * sizeof(float);
+            size_t slice_bytes = (size_t)std::max(1, dev.local_state_count) * sizeof(GpuState)
+                + 2 * local_train_bytes + local_locked_bytes
+                + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+                + (d == 0 ? (size_t)total_node_data_size * sizeof(float) : 0)
+                + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
+                + h_showdown_combs.size() * sizeof(GpuShowdownComb)
+                + (ranges[0].size() + ranges[1].size()) * sizeof(GpuRangeCard)
+                + (ranges[0].size() + ranges[1].size()) * sizeof(int)
+                + 2 * h_levels.size() * sizeof(int)
+                + 2 * sizeof(float);
+            double slice_mib = (double)slice_bytes / (1024.0 * 1024.0);
+            double slice_gib = slice_mib / 1024.0;
+            hip_initialize_device(dev.device_id);
+            size_t dev_free = 0, dev_total = 0;
+            hipError_t st = hipMemGetInfo(&dev_free, &dev_total);
+            double dev_free_gib = (double)dev_free / (1024.0 * 1024.0 * 1024.0);
+            double dev_cap = dev_free_gib * 0.95;
+            qDebug().noquote() << "  device" << dev.device_id
+                               << "levels" << dev.level_begin << ".." << dev.level_end - 1
+                               << "slice=" << QString::number(slice_mib, 'f', 1) << "MiB ("
+                               << QString::number(slice_gib, 'f', 2) << "GiB)"
+                               << "free=" << QString::number(dev_free_gib, 'f', 2) << "GiB"
+                               << "cap95=" << QString::number(dev_cap, 'f', 2) << "GiB";
+            if (st != hipSuccess) {
+                std::cerr << "Error: hipMemGetInfo fails on device " << dev.device_id << ", " << hipGetErrorString(st);
+                exit(1);
+            }
+            if (slice_gib > dev_cap) {
+                std::cerr << "CRITICAL WARNING: device " << dev.device_id
+                          << " estimated slice exceeds 95% of its free VRAM!\n";
+                std::cerr << "Required: " << slice_gib << " GB, Available Cap: " << dev_cap << " GB\n\n";
+                exit(-1);
+            }
+        }
+        qDebug().noquote() << "==================================================\n";
     }
 }
 

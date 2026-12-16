@@ -8,6 +8,35 @@
 
 #include <include/GameTree.h>
 
+#include <string>
+#include <vector>
+
+// M3: plain-C++ (no Qt/HIP types) read-only GPU telemetry structs.
+struct GpuDeviceTelemetry {
+    int device_id = -1;
+    std::string name;
+    std::string arch;
+    double vram_total_gb = 0;
+    double vram_used_gb = -1;
+    double vram_free_gb = -1;
+    int level_begin = 0;
+    int level_end = 0;
+    bool graph_forward_created = false;
+    bool graph_backward_created = false;
+    bool graph_created = false;
+};
+
+struct GpuTelemetrySnapshot {
+    bool available = false;
+    bool multi_gpu_requested = false;
+    bool multi_gpu_active = false;
+    bool fallback_active = false;
+    std::string fallback_reason;
+    int visible_device_count = 0;
+    int active_device_count = 0;
+    std::vector<GpuDeviceTelemetry> devices;
+};
+
 class Solver {
 public:
     enum MonteCarolAlg {
@@ -26,6 +55,9 @@ public:
     
     virtual json dumps_strategy() { return json(); }
     virtual void loads_strategy_and_evs(const shared_ptr<GameTreeNode>& node, const json& data) {}
+
+    // M3: read-only GPU telemetry; default for non-HIP/CPU solvers.
+    virtual GpuTelemetrySnapshot getGpuTelemetrySnapshot() const { return GpuTelemetrySnapshot(); }
 
     virtual bool save_solve_to_file(const string& filepath, const string& config_str, const string& metadata_json_str) { return false; }
     virtual bool load_solve_from_file(const string& filepath) { return false; }

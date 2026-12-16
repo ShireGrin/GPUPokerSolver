@@ -13,6 +13,7 @@
 #include <string>
 #include <map>
 #include <queue>
+#include <mutex>
 #include <QDebug>
 
 #include "include/solver/GpuTypes.h"
@@ -37,6 +38,9 @@ class HipPCfrSolver : public PCfrSolver {
 
         void train() override;
         void stop() override;
+
+        // M3: read-only GPU telemetry snapshot (copy-on-read).
+        GpuTelemetrySnapshot getGpuTelemetrySnapshot() const override;
 
     private:
         void buildGpuStates();
@@ -149,5 +153,13 @@ class HipPCfrSolver : public PCfrSolver {
         // M1: single device; M2 will partition levels across devices.
         std::vector<DeviceBuffers> device_buffers;
         int active_device_count = 1;
+
+        // M3: read-only telemetry snapshot state (copy-on-read, mutex guarded).
+        void refreshGpuTelemetrySnapshot(bool query_vram);
+        mutable std::mutex telemetry_mutex;
+        GpuTelemetrySnapshot telemetry_snapshot;
+        bool telemetry_multi_gpu_requested = false;
+        int telemetry_visible_device_count = 0;
+        std::string telemetry_fallback_reason;
 
 };
