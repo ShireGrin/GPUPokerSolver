@@ -3,6 +3,7 @@
 
 #include <QMainWindow>
 #include <QTextEdit>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include "include/runtime/qsolverjob.h"
 #include "qstextedit.h"
@@ -86,6 +87,7 @@ private:
     RangeSelectorTableModel * oop_model;
     PreflopSolverWindow* preflopSolverWindow = nullptr;
     int selectedSolver = 0;
+    QLabel* gpuStatusLabel = nullptr;
     int m_currentParentSolveId = -1;
     int m_currentHandId = -1;
     bool m_hasNodeLocks = false;

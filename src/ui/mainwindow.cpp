@@ -30,6 +30,7 @@
 #include "include/ui/handhistoryparser.h"
 #ifdef USE_GPU_HIP
 #include "include/solver/HipSymbols.h"
+#include "include/solver/Solver.h"
 #endif
 
 QSTextEdit* MainWindow::s_textEdit = 0;
@@ -150,6 +151,103 @@ MainWindow::MainWindow(QWidget *parent) :
             this->ui->solverTypeComboBox->setToolTip(
                 tr("HIP: no GPU devices detected (count=%1)").arg(hip_device_count));
         }
+    }
+#endif
+
+    // M3: code-only read-only GPU status label (no .ui edit, no new controls).
+#ifdef USE_GPU_HIP
+    {
+        gpuStatusLabel = new QLabel(this);
+        gpuStatusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        int hip_device_count = hip_get_device_count();
+        if (hip_device_count > 0) {
+            QString txt = tr("GPU: HIP detected %1 device(s)").arg(hip_device_count);
+            QString tip = tr("Detected HIP devices:\n");
+            for (int i = 0; i < hip_device_count; ++i) {
+                char name[256] = {0};
+                char arch[128] = {0};
+                size_t vram = 0;
+                if (hip_get_device_info(i, name, sizeof(name), arch, sizeof(arch), &vram)) {
+                    tip += tr("  [%1] %2 (%3) %4 GB\n")
+                        .arg(i).arg(QString::fromLatin1(name))
+                        .arg(QString::fromLatin1(arch))
+                        .arg(QString::number((double)vram / (1024.0 * 1024.0 * 1024.0), 'f', 1));
+                } else {
+                    tip += tr("  [%1] (query failed)\n").arg(i);
+                }
+            }
+            tip += tr("\nGPUPOKER_MULTI_GPU: unset/0 = single GPU, 1/all/N = request multi-GPU.\n")
+                 + tr("This status row is read-only and never changes solver options.");
+            gpuStatusLabel->setText(txt);
+            gpuStatusLabel->setToolTip(tip);
+        } else {
+            gpuStatusLabel->setText(tr("GPU: HIP enabled, no devices detected"));
+            gpuStatusLabel->setToolTip(tr("GPUPOKER_MULTI_GPU: unset/0 = single GPU, 1/all/N = request multi-GPU."));
+        }
+        gpuStatusLabel->setVisible(true);
+        if (this->centralWidget() && this->centralWidget()->layout()) {
+            this->centralWidget()->layout()->addWidget(gpuStatusLabel);
+        } else {
+            this->statusBar()->addPermanentWidget(gpuStatusLabel);
+        }
+
+        QTimer* gpuStatusTimer = new QTimer(this);
+        gpuStatusTimer->setInterval(750);
+        connect(gpuStatusTimer, &QTimer::timeout, this, [this]() {
+            if (!this->gpuStatusLabel) return;
+            GpuTelemetrySnapshot snap;
+            PokerSolver* ps = qSolverJob ? qSolverJob->get_solver() : nullptr;
+            auto solver = ps ? ps->get_solver() : nullptr;
+            if (solver) snap = solver->getGpuTelemetrySnapshot();
+            if (!snap.available || snap.devices.empty()) return;
+
+            QString txt;
+            QString tip;
+            if (snap.multi_gpu_active) {
+                txt = tr("GPU: multi-GPU active (%1 device(s))").arg(snap.active_device_count);
+            } else {
+                txt = tr("GPU: single-GPU active");
+            }
+            if (snap.fallback_active) {
+                txt += tr(" - fallback: ") + QString::fromStdString(snap.fallback_reason);
+            }
+            tip += tr("multi_gpu_requested=%1 active=%2 visible=%3\n")
+                .arg(snap.multi_gpu_requested ? "yes" : "no")
+                .arg(snap.active_device_count)
+                .arg(snap.visible_device_count);
+            if (snap.fallback_active) {
+                tip += tr("fallback_reason: %1\n").arg(QString::fromStdString(snap.fallback_reason));
+            }
+            for (const auto& d : snap.devices) {
+                QString graph;
+                if (d.graph_forward_created || d.graph_backward_created)
+                    graph = tr("fwd=%1 bwd=%2")
+                        .arg(d.graph_forward_created ? "yes" : "no")
+                        .arg(d.graph_backward_created ? "yes" : "no");
+                else
+                    graph = d.graph_created ? tr("graph=yes") : tr("graph=no");
+                QString vram;
+                if (d.vram_used_gb >= 0)
+                    vram = tr("vram used=%1/%2 GB")
+                        .arg(QString::number(d.vram_used_gb, 'f', 1))
+                        .arg(QString::number(d.vram_total_gb, 'f', 1));
+                else
+                    vram = tr("vram total=%1 GB").arg(QString::number(d.vram_total_gb, 'f', 1));
+                tip += tr("  [%1] %2 (%3) levels %4..%5 %6 %7\n")
+                    .arg(d.device_id)
+                    .arg(QString::fromStdString(d.name))
+                    .arg(QString::fromStdString(d.arch))
+                    .arg(d.level_begin)
+                    .arg(d.level_end > d.level_begin ? d.level_end - 1 : d.level_begin)
+                    .arg(graph)
+                    .arg(vram);
+            }
+            tip += tr("\nGPUPOKER_MULTI_GPU: unset/0 = single GPU, 1/all/N = request multi-GPU.\n")
+                 + tr("Read-only status; solver options are never changed from the UI.");
+            if (this->gpuStatusLabel->text() != txt) this->gpuStatusLabel->setText(txt);
+            if (this->gpuStatusLabel->toolTip() != tip) this->gpuStatusLabel->setToolTip(tip);
+        });
+        gpuStatusTimer->start();
     }
 #endif
     if (defaultSolverIndex == -1) defaultSolverIndex = fallbackIndex;
