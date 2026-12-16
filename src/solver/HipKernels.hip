@@ -797,7 +797,7 @@ extern "C" {
     void hip_launch_forward_pass(
             const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
             void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
-            int range1_size, int range2_size, bool use_fp16,
+            int range1_size, int range2_size, GpuStorageFormat format,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1, const uint8_t* locked,
             hipStream_t stream
             ) {
@@ -805,7 +805,7 @@ extern "C" {
         dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
 
-        if (use_fp16)
+        if (format == GPU_STORAGE_FP16)
             hipLaunchKernelGGL(forward_pass_kernel<uint16_t>, blocks, threads, 0, stream,
                     states, num_states, level_start, level_count, next_level_start,
                     (uint16_t*)regrets, (const uint16_t*)cum_strategies, (const uint16_t*)reach_probs_in, (uint16_t*)reach_probs_out,
@@ -823,12 +823,12 @@ extern "C" {
             const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
             int range1_size, int range2_size,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-            const float* dcfr_coeffs, bool use_fp16, const uint8_t* locked, hipStream_t stream
+            const float* dcfr_coeffs, GpuStorageFormat format, const uint8_t* locked, hipStream_t stream
             ) {
         int m = (range1_size > range2_size) ? range1_size : range2_size;
         dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
-        if (use_fp16)
+        if (format == GPU_STORAGE_FP16)
             hipLaunchKernelGGL(backward_pass_kernel<uint16_t>, blocks, threads, 0, stream,
                     states, num_states, level_start, level_count,
                     (uint16_t*)regrets, (uint16_t*)cum_strategies,
@@ -847,10 +847,10 @@ extern "C" {
             const ShowdownPrecalc* showdowns, const GpuShowdownComb* combs,
             const void* reach_probs, void* leaf_utilities,
             int range1_size, int range2_size,
-            float win_payoff, float lose_payoff, int level_start, bool use_fp16, hipStream_t stream
+            float win_payoff, float lose_payoff, int level_start, GpuStorageFormat format, hipStream_t stream
             ) {
         dim3 blocks(n_sd);
-        if (use_fp16) hipLaunchKernelGGL(showdown_pass_kernel<uint16_t>, blocks, BLOCK_SIZE, 0, stream, states, n_sd, showdowns, combs, (const uint16_t*)reach_probs, (uint16_t*)leaf_utilities, range1_size, range2_size, win_payoff, lose_payoff, level_start); else hipLaunchKernelGGL(showdown_pass_kernel<float>, blocks, BLOCK_SIZE, 0, stream, states, n_sd, showdowns, combs, (const float*)reach_probs, (float*)leaf_utilities, range1_size, range2_size, win_payoff, lose_payoff, level_start);
+        if (format == GPU_STORAGE_FP16) hipLaunchKernelGGL(showdown_pass_kernel<uint16_t>, blocks, BLOCK_SIZE, 0, stream, states, n_sd, showdowns, combs, (const uint16_t*)reach_probs, (uint16_t*)leaf_utilities, range1_size, range2_size, win_payoff, lose_payoff, level_start); else hipLaunchKernelGGL(showdown_pass_kernel<float>, blocks, BLOCK_SIZE, 0, stream, states, n_sd, showdowns, combs, (const float*)reach_probs, (float*)leaf_utilities, range1_size, range2_size, win_payoff, lose_payoff, level_start);
     }
 
     void hip_launch_terminal_pass(
@@ -858,11 +858,11 @@ extern "C" {
             const void* reach_probs, void* leaf_utilities,
             int range1_size, int range2_size,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-            const int* p0_to_p1_map, const int* p1_to_p0_map, bool use_fp16,
+            const int* p0_to_p1_map, const int* p1_to_p0_map, GpuStorageFormat format,
             hipStream_t stream
             ) {
         dim3 blocks(level_count);
-        if (use_fp16) hipLaunchKernelGGL(eval_terminal_nodes_kernel<uint16_t>, blocks, BLOCK_SIZE, 0, stream, states, num_states, level_start, (const uint16_t*)reach_probs, (uint16_t*)leaf_utilities, range1_size, range2_size, range_cards_0, range_cards_1, p0_to_p1_map, p1_to_p0_map); else hipLaunchKernelGGL(eval_terminal_nodes_kernel<float>, blocks, BLOCK_SIZE, 0, stream, states, num_states, level_start, (const float*)reach_probs, (float*)leaf_utilities, range1_size, range2_size, range_cards_0, range_cards_1, p0_to_p1_map, p1_to_p0_map);
+        if (format == GPU_STORAGE_FP16) hipLaunchKernelGGL(eval_terminal_nodes_kernel<uint16_t>, blocks, BLOCK_SIZE, 0, stream, states, num_states, level_start, (const uint16_t*)reach_probs, (uint16_t*)leaf_utilities, range1_size, range2_size, range_cards_0, range_cards_1, p0_to_p1_map, p1_to_p0_map); else hipLaunchKernelGGL(eval_terminal_nodes_kernel<float>, blocks, BLOCK_SIZE, 0, stream, states, num_states, level_start, (const float*)reach_probs, (float*)leaf_utilities, range1_size, range2_size, range_cards_0, range_cards_1, p0_to_p1_map, p1_to_p0_map);
     }
 
 }

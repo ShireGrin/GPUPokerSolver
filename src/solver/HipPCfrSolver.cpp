@@ -940,7 +940,7 @@ void HipPCfrSolver::freeDeviceMemory() {
 
 void HipPCfrSolver::copyToDevice() {
     if (device_buffers.empty()) return;
-    size_t precision_size = use_fp16 ? sizeof(uint16_t) : sizeof(float);
+    size_t precision_size = gpuBytesPerElement(precision_.trainable_regrets);
 
     if (active_device_count == 1) {
         auto& dev = device_buffers[0];
@@ -1160,7 +1160,7 @@ void HipPCfrSolver::train() {
             hip_launch_forward_pass(
                 dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second, next_level_start,
                 dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
-                ranges[0].size(), ranges[1].size(), use_fp16,
+                ranges[0].size(), ranges[1].size(), precision_.reach,
                 dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked,
                 dev.stream);
 
@@ -1171,7 +1171,7 @@ void HipPCfrSolver::train() {
                     dev.d_states, sd_count, dev.d_showdowns + sd_start, dev.d_showdown_combs,
                     (const float*)current_reach, (float*)dev.d_leaf_utilities,
                     ranges[0].size(), ranges[1].size(),
-                    win_payoff, lose_payoff, h_levels[L].first, use_fp16, dev.stream);
+                    win_payoff, lose_payoff, h_levels[L].first, precision_.leaf_utilities, dev.stream);
             }
 
             hip_launch_terminal_pass(
@@ -1179,7 +1179,7 @@ void HipPCfrSolver::train() {
                 (const float*)current_reach, (float*)dev.d_leaf_utilities,
                 ranges[0].size(), ranges[1].size(),
                 dev.d_range_cards_0, dev.d_range_cards_1,
-                dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, use_fp16, dev.stream);
+                dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.leaf_utilities, dev.stream);
 
             std::swap(current_reach, next_reach);
         }
@@ -1195,7 +1195,7 @@ void HipPCfrSolver::train() {
                 dev.d_regrets, dev.d_cum_strategies,
                 nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start,
                 ranges[0].size(), ranges[1].size(),
-                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, use_fp16, dev.d_locked,
+                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, precision_.trainable_regrets, dev.d_locked,
                 dev.stream);
             
             std::swap(current_util, next_util);
@@ -1327,7 +1327,7 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                 hip_launch_forward_pass(
                     dev.d_states, dev.local_state_count, level_start_local, level_count, next_level_start_local,
                     dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
-                    (int)ranges[0].size(), (int)ranges[1].size(), use_fp16,
+                    (int)ranges[0].size(), (int)ranges[1].size(), precision_.reach,
                     dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked, dev.stream);
 
                 int sd_start = h_sd_levels[L].first;
@@ -1339,7 +1339,7 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                         dev.d_states, sd_count, dev.d_showdowns + sd_offset, dev.d_showdown_combs,
                         (const float*)current_reach, (float*)dev.d_leaf_utilities,
                         (int)ranges[0].size(), (int)ranges[1].size(),
-                        win_payoff, lose_payoff, level_start_local, use_fp16, dev.stream);
+                        win_payoff, lose_payoff, level_start_local, precision_.leaf_utilities, dev.stream);
                 }
 
                 hip_launch_terminal_pass(
@@ -1347,7 +1347,7 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                     (const float*)current_reach, (float*)dev.d_leaf_utilities,
                     (int)ranges[0].size(), (int)ranges[1].size(),
                     dev.d_range_cards_0, dev.d_range_cards_1,
-                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, use_fp16, dev.stream);
+                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.leaf_utilities, dev.stream);
 
                 std::swap(current_reach, next_reach);
             }
@@ -1391,7 +1391,7 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                     dev.d_regrets, dev.d_cum_strategies,
                     nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start_local,
                     (int)ranges[0].size(), (int)ranges[1].size(),
-                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, use_fp16, dev.d_locked,
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, precision_.trainable_regrets, dev.d_locked,
                     dev.stream);
 
                 std::swap(current_util, next_util);
@@ -1612,7 +1612,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                 hip_launch_forward_pass(
                     dev.d_states, dev.local_state_count, level_start_local, level_count, next_level_start_local,
                     dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
-                    (int)ranges[0].size(), (int)ranges[1].size(), use_fp16,
+                    (int)ranges[0].size(), (int)ranges[1].size(), precision_.reach,
                     dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked, dev.stream);
 
                 int sd_start = h_sd_levels[L].first;
@@ -1624,7 +1624,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                         dev.d_states, sd_count, dev.d_showdowns + sd_offset, dev.d_showdown_combs,
                         (const float*)current_reach, (float*)dev.d_leaf_utilities,
                         (int)ranges[0].size(), (int)ranges[1].size(),
-                        win_payoff, lose_payoff, level_start_local, use_fp16, dev.stream);
+                        win_payoff, lose_payoff, level_start_local, precision_.leaf_utilities, dev.stream);
                 }
 
                 hip_launch_terminal_pass(
@@ -1632,7 +1632,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     (const float*)current_reach, (float*)dev.d_leaf_utilities,
                     (int)ranges[0].size(), (int)ranges[1].size(),
                     dev.d_range_cards_0, dev.d_range_cards_1,
-                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, use_fp16, dev.stream);
+                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.leaf_utilities, dev.stream);
 
                 std::swap(current_reach, next_reach);
             }
@@ -1709,7 +1709,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     dev.d_regrets, dev.d_cum_strategies,
                     nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start_local,
                     (int)ranges[0].size(), (int)ranges[1].size(),
-                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, use_fp16, dev.d_locked,
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, precision_.trainable_regrets, dev.d_locked,
                     dev.stream);
 
                 std::swap(current_util, next_util);
@@ -1837,7 +1837,7 @@ void HipPCfrSolver::logDetectedGpuDevices() {
 }
 
 void HipPCfrSolver::printExpectedVramUsage() {
-    size_t precision_size = use_fp16 ? sizeof(uint16_t) : sizeof(float);
+    size_t precision_size = gpuBytesPerElement(precision_.trainable_regrets);
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
     // 1. Calculate bytes for each discrete allocation
@@ -1877,7 +1877,7 @@ void HipPCfrSolver::printExpectedVramUsage() {
     qDebug().noquote() << "==================================================";
     qDebug().noquote() << "          VRAM OCCUPATION PREDICTION             ";
     qDebug().noquote() << "==================================================";
-    qDebug().noquote() << "Precision Mode:          " << (use_fp16 ? "FP16 (2 Bytes)" : "FP32 (4 Bytes)");
+    qDebug().noquote() << "Precision Mode:          " << (precision_.trainable_regrets == GpuStorageFormat::FP16 ? "FP16 (2 Bytes)" : "FP32 (4 Bytes)");
     qDebug().noquote() << "Total Game States:       " << h_states.size();
     qDebug().noquote() << "Total Trainable Slots:   " << total_trainable_size;
     qDebug().noquote() << "Private Hand Combos:     " << total_node_data_size << " (Ranges OOP + IP)";
