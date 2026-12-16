@@ -40,6 +40,7 @@ class HipPCfrSolver : public PCfrSolver {
 
     private:
         void buildGpuStates();
+        void logDetectedGpuDevices();
         void printExpectedVramUsage();
         void setupShowdowns();
         void allocateDeviceMemory();

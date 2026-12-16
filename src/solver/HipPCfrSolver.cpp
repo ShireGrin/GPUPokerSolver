@@ -339,6 +339,9 @@ void HipPCfrSolver::allocateDeviceMemory() {
         throw std::runtime_error("Failed to initialize AMD GPU device via HIP.");
     }
 
+    // M0: report detected HIP devices (detection only, single-GPU path unchanged).
+    logDetectedGpuDevices();
+
     int least_priority, greatest_priority;
     hipDeviceGetStreamPriorityRange(&least_priority, &greatest_priority);
     hipStreamCreateWithPriority(&compute_stream, hipStreamDefault, least_priority);
@@ -747,6 +750,27 @@ void HipPCfrSolver::train() {
 
 void HipPCfrSolver::stop() {
     nowstop = true;
+}
+
+void HipPCfrSolver::logDetectedGpuDevices() {
+    int count = hip_get_device_count();
+    if (count <= 0) {
+        qWarning() << "HIP device query failed or no HIP devices detected; count =" << count;
+        return;
+    }
+    qDebug().noquote() << "Detected" << count << "HIP GPU device(s):";
+    for (int i = 0; i < count; ++i) {
+        char name[256] = {0};
+        char arch[128] = {0};
+        size_t vram = 0;
+        if (hip_get_device_info(i, name, sizeof(name), arch, sizeof(arch), &vram)) {
+            double vram_gib = (double)vram / (1024.0 * 1024.0 * 1024.0);
+            qDebug().noquote() << "  [" << i << "]" << name << "arch=" << arch
+                               << "VRAM=" << QString::number(vram_gib, 'f', 2) << "GiB";
+        } else {
+            qWarning() << "  [" << i << "] failed to query HIP device properties";
+        }
+    }
 }
 
 void HipPCfrSolver::printExpectedVramUsage() {

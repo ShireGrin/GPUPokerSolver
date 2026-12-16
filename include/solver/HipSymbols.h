@@ -9,6 +9,17 @@ extern "C" {
 #endif
 
     bool hip_initialize_device();
+
+    // M0: multi-GPU detection helpers. C-compatible ABI only (no std::string).
+    // Returns the number of HIP devices visible to the runtime, or a negative
+    // value on error.
+    int hip_get_device_count();
+    // Fills the caller-provided buffers with device metadata. Buffer lengths
+    // are in/out (name_len/arch_len are capacity on input). Returns false on
+    // error or invalid device_index.
+    bool hip_get_device_info(int device_index, char* name, size_t name_len,
+                             char* gcn_arch, size_t arch_len, size_t* vram_bytes);
+
     void* hip_allocate_device(size_t size);
     void hip_free_device(void* ptr);
     void hip_copy_to_device(void* dst, const void* src, size_t size);

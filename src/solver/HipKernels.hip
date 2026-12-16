@@ -4,6 +4,7 @@
 #include <hip/hip_fp16.h>
 #include <include/solver/GpuTypes.h>
 #include <include/solver/HipSymbols.h>
+#include <cstdio>
 #include <iostream>
 #include <cmath>
 
@@ -45,6 +46,33 @@ __device__ inline void write_val(T* arr, int idx, float val) {
 extern "C" {
 
     bool hip_initialize_device() { hipError_t err = hipSetDevice(0); return err == hipSuccess; }
+
+    // M0: enumerate HIP devices. Does NOT change the current device selection
+    // (hip_initialize_device still pins device 0).
+    int hip_get_device_count() {
+        int count = 0;
+        hipError_t err = hipGetDeviceCount(&count);
+        if (err != hipSuccess) return -1;
+        return count;
+    }
+
+    bool hip_get_device_info(int device_index, char* name, size_t name_len,
+                             char* gcn_arch, size_t arch_len, size_t* vram_bytes) {
+        if (device_index < 0) return false;
+        hipDeviceProp_t prop;
+        hipError_t err = hipGetDeviceProperties(&prop, device_index);
+        if (err != hipSuccess) return false;
+        if (name && name_len > 0) {
+            snprintf(name, name_len, "%s", prop.name);
+        }
+        if (gcn_arch && arch_len > 0) {
+            snprintf(gcn_arch, arch_len, "%s", prop.gcnArchName);
+        }
+        if (vram_bytes) {
+            *vram_bytes = (size_t)prop.totalGlobalMem;
+        }
+        return true;
+    }
 
     void* hip_allocate_device(size_t size) { 
         void* ptr = nullptr; 
