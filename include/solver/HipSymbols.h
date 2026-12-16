@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-    bool hip_initialize_device();
+    bool hip_initialize_device(int device);
 
     // M0: multi-GPU detection helpers. C-compatible ABI only (no std::string).
     // Returns the number of HIP devices visible to the runtime, or a negative
@@ -20,11 +20,11 @@ extern "C" {
     bool hip_get_device_info(int device_index, char* name, size_t name_len,
                              char* gcn_arch, size_t arch_len, size_t* vram_bytes);
 
-    void* hip_allocate_device(size_t size);
-    void hip_free_device(void* ptr);
-    void hip_copy_to_device(void* dst, const void* src, size_t size);
-    void hip_copy_to_host(void* dst, const void* src, size_t size);
-    void hip_memset_device(void* ptr, int value, size_t size);
+    void* hip_allocate_device(size_t size, int device);
+    void hip_free_device(void* ptr, int device);
+    void hip_copy_to_device(void* dst, const void* src, size_t size, int device);
+    void hip_copy_to_host(void* dst, const void* src, size_t size, int device);
+    void hip_memset_device(void* ptr, int value, size_t size, int device);
 
     void hip_launch_forward_pass(
         const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,

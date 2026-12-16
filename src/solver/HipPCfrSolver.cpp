@@ -335,7 +335,14 @@ void HipPCfrSolver::setupShowdowns() {
 }
 
 void HipPCfrSolver::allocateDeviceMemory() {
-    if (!hip_initialize_device()) {
+    // M1: single device; M2 will partition levels across devices.
+    active_device_count = 1;
+    device_buffers.clear();
+    device_buffers.resize(active_device_count);
+    int device_id = device_buffers[0].device_id = 0;
+    DeviceBuffers& dev = device_buffers[0];
+
+    if (!hip_initialize_device(device_id)) {
         throw std::runtime_error("Failed to initialize AMD GPU device via HIP.");
     }
 
@@ -344,7 +351,7 @@ void HipPCfrSolver::allocateDeviceMemory() {
 
     int least_priority, greatest_priority;
     hipDeviceGetStreamPriorityRange(&least_priority, &greatest_priority);
-    hipStreamCreateWithPriority(&compute_stream, hipStreamDefault, least_priority);
+    hipStreamCreateWithPriority(&dev.stream, hipStreamDefault, least_priority);
 
     // Run the detailed prediction dashboard before allocations hit the driver
     printExpectedVramUsage();
@@ -353,18 +360,18 @@ void HipPCfrSolver::allocateDeviceMemory() {
     size_t precision_size = use_fp16 ? sizeof(uint16_t) : sizeof(float);
 
     // Allocate GPU states
-    d_states = (GpuState*)hip_allocate_device(h_states.size() * sizeof(GpuState));
-    hip_copy_to_device(d_states, h_states.data(), h_states.size() * sizeof(GpuState));
+    dev.d_states = (GpuState*)hip_allocate_device(h_states.size() * sizeof(GpuState), device_id);
+    hip_copy_to_device(dev.d_states, h_states.data(), h_states.size() * sizeof(GpuState), device_id);
 
     // Allocate regrets, strategies, and cumulative strategies buffers
-    d_regrets = hip_allocate_device(total_trainable_size * precision_size);
-    d_cum_strategies = hip_allocate_device(total_trainable_size * precision_size);
+    dev.d_regrets = hip_allocate_device(total_trainable_size * precision_size, device_id);
+    dev.d_cum_strategies = hip_allocate_device(total_trainable_size * precision_size, device_id);
     size_t locked_bytes = (total_trainable_size + 7) / 8;
-    d_locked = (uint8_t*)hip_allocate_device(locked_bytes);
+    dev.d_locked = (uint8_t*)hip_allocate_device(locked_bytes, device_id);
 
-    hip_memset_device(d_regrets, 0, total_trainable_size * precision_size);
-    hip_memset_device(d_cum_strategies, 0, total_trainable_size * precision_size);
-    hip_memset_device(d_locked, 0, (total_trainable_size + 7) / 8);
+    hip_memset_device(dev.d_regrets, 0, total_trainable_size * precision_size, device_id);
+    hip_memset_device(dev.d_cum_strategies, 0, total_trainable_size * precision_size, device_id);
+    hip_memset_device(dev.d_locked, 0, (total_trainable_size + 7) / 8, device_id);
 
 
     // Allocate reach probabilities and utilities flat arrays
@@ -380,27 +387,27 @@ void HipPCfrSolver::allocateDeviceMemory() {
     size_t leaf_utilities_bytes = (size_t)total_leaf_nodes * total_node_data_size * sizeof(float);
     size_t reach_probs_bytes = (size_t)max_level_size * total_node_data_size * sizeof(float);
 
-    d_reach_probs_in = hip_allocate_device(reach_probs_bytes);
-    d_reach_probs_out = hip_allocate_device(reach_probs_bytes);
-    d_root_reach_probs = hip_allocate_device(total_node_data_size * sizeof(float));
+    dev.d_reach_probs_in = hip_allocate_device(reach_probs_bytes, device_id);
+    dev.d_reach_probs_out = hip_allocate_device(reach_probs_bytes, device_id);
+    dev.d_root_reach_probs = hip_allocate_device(total_node_data_size * sizeof(float), device_id);
     
-    d_leaf_utilities = hip_allocate_device(leaf_utilities_bytes);
-    d_utilities_in = hip_allocate_device(utilities_bytes);
-    d_utilities_out = hip_allocate_device(utilities_bytes);
+    dev.d_leaf_utilities = hip_allocate_device(leaf_utilities_bytes, device_id);
+    dev.d_utilities_in = hip_allocate_device(utilities_bytes, device_id);
+    dev.d_utilities_out = hip_allocate_device(utilities_bytes, device_id);
 
-    hip_memset_device(d_reach_probs_in, 0, reach_probs_bytes);
-    hip_memset_device(d_reach_probs_out, 0, reach_probs_bytes);
+    hip_memset_device(dev.d_reach_probs_in, 0, reach_probs_bytes, device_id);
+    hip_memset_device(dev.d_reach_probs_out, 0, reach_probs_bytes, device_id);
     
-    hip_memset_device(d_leaf_utilities, 0, leaf_utilities_bytes);
-    hip_memset_device(d_utilities_in, 0, utilities_bytes);
-    hip_memset_device(d_utilities_out, 0, utilities_bytes);
+    hip_memset_device(dev.d_leaf_utilities, 0, leaf_utilities_bytes, device_id);
+    hip_memset_device(dev.d_utilities_in, 0, utilities_bytes, device_id);
+    hip_memset_device(dev.d_utilities_out, 0, utilities_bytes, device_id);
 
     if (!h_showdowns.empty()) {
-        d_showdowns = (ShowdownPrecalc*)hip_allocate_device(h_showdowns.size() * sizeof(ShowdownPrecalc));
-        hip_copy_to_device(d_showdowns, h_showdowns.data(), h_showdowns.size() * sizeof(ShowdownPrecalc));
+        dev.d_showdowns = (ShowdownPrecalc*)hip_allocate_device(h_showdowns.size() * sizeof(ShowdownPrecalc), device_id);
+        hip_copy_to_device(dev.d_showdowns, h_showdowns.data(), h_showdowns.size() * sizeof(ShowdownPrecalc), device_id);
 
-        d_showdown_combs = (GpuShowdownComb*)hip_allocate_device(h_showdown_combs.size() * sizeof(GpuShowdownComb));
-        hip_copy_to_device(d_showdown_combs, h_showdown_combs.data(), h_showdown_combs.size() * sizeof(GpuShowdownComb));
+        dev.d_showdown_combs = (GpuShowdownComb*)hip_allocate_device(h_showdown_combs.size() * sizeof(GpuShowdownComb), device_id);
+        hip_copy_to_device(dev.d_showdown_combs, h_showdown_combs.data(), h_showdown_combs.size() * sizeof(GpuShowdownComb), device_id);
     }
 
     // Upload range card data for blocker calculations
@@ -410,16 +417,16 @@ void HipPCfrSolver::allocateDeviceMemory() {
             h_range_cards_0[i].card1 = ranges[0][i].card1;
             h_range_cards_0[i].card2 = ranges[0][i].card2;
         }
-        d_range_cards_0 = (GpuRangeCard*)hip_allocate_device(h_range_cards_0.size() * sizeof(GpuRangeCard));
-        hip_copy_to_device(d_range_cards_0, h_range_cards_0.data(), h_range_cards_0.size() * sizeof(GpuRangeCard));
+        dev.d_range_cards_0 = (GpuRangeCard*)hip_allocate_device(h_range_cards_0.size() * sizeof(GpuRangeCard), device_id);
+        hip_copy_to_device(dev.d_range_cards_0, h_range_cards_0.data(), h_range_cards_0.size() * sizeof(GpuRangeCard), device_id);
 
         std::vector<GpuRangeCard> h_range_cards_1(ranges[1].size());
         for (size_t i = 0; i < ranges[1].size(); ++i) {
             h_range_cards_1[i].card1 = ranges[1][i].card1;
             h_range_cards_1[i].card2 = ranges[1][i].card2;
         }
-        d_range_cards_1 = (GpuRangeCard*)hip_allocate_device(h_range_cards_1.size() * sizeof(GpuRangeCard));
-        hip_copy_to_device(d_range_cards_1, h_range_cards_1.data(), h_range_cards_1.size() * sizeof(GpuRangeCard));
+        dev.d_range_cards_1 = (GpuRangeCard*)hip_allocate_device(h_range_cards_1.size() * sizeof(GpuRangeCard), device_id);
+        hip_copy_to_device(dev.d_range_cards_1, h_range_cards_1.data(), h_range_cards_1.size() * sizeof(GpuRangeCard), device_id);
     }
 
     // Upload player-to-player index mapping for same-hand correction
@@ -432,10 +439,10 @@ void HipPCfrSolver::allocateDeviceMemory() {
         for (size_t i = 0; i < ranges[1].size(); ++i) {
             h_p1_to_p0[i] = pcm.indPlayer2Player(1, 0, i);
         }
-        d_p0_to_p1_map = (int*)hip_allocate_device(h_p0_to_p1.size() * sizeof(int));
-        hip_copy_to_device(d_p0_to_p1_map, h_p0_to_p1.data(), h_p0_to_p1.size() * sizeof(int));
-        d_p1_to_p0_map = (int*)hip_allocate_device(h_p1_to_p0.size() * sizeof(int));
-        hip_copy_to_device(d_p1_to_p0_map, h_p1_to_p0.data(), h_p1_to_p0.size() * sizeof(int));
+        dev.d_p0_to_p1_map = (int*)hip_allocate_device(h_p0_to_p1.size() * sizeof(int), device_id);
+        hip_copy_to_device(dev.d_p0_to_p1_map, h_p0_to_p1.data(), h_p0_to_p1.size() * sizeof(int), device_id);
+        dev.d_p1_to_p0_map = (int*)hip_allocate_device(h_p1_to_p0.size() * sizeof(int), device_id);
+        hip_copy_to_device(dev.d_p1_to_p0_map, h_p1_to_p0.data(), h_p1_to_p0.size() * sizeof(int), device_id);
     }
 
     // Allocate level boundaries and DCFR coefficients
@@ -446,49 +453,58 @@ void HipPCfrSolver::allocateDeviceMemory() {
             h_level_starts.push_back(pair.first);
             h_level_counts.push_back(pair.second);
         }
-        d_level_starts = (int*)hip_allocate_device(h_level_starts.size() * sizeof(int));
-        hip_copy_to_device(d_level_starts, h_level_starts.data(), h_level_starts.size() * sizeof(int));
+        dev.d_level_starts = (int*)hip_allocate_device(h_level_starts.size() * sizeof(int), device_id);
+        hip_copy_to_device(dev.d_level_starts, h_level_starts.data(), h_level_starts.size() * sizeof(int), device_id);
 
-        d_level_counts = (int*)hip_allocate_device(h_level_counts.size() * sizeof(int));
-        hip_copy_to_device(d_level_counts, h_level_counts.data(), h_level_counts.size() * sizeof(int));
+        dev.d_level_counts = (int*)hip_allocate_device(h_level_counts.size() * sizeof(int), device_id);
+        hip_copy_to_device(dev.d_level_counts, h_level_counts.data(), h_level_counts.size() * sizeof(int), device_id);
 
-        d_dcfr_coeffs = (float*)hip_allocate_device(2 * sizeof(float));
+        dev.d_dcfr_coeffs = (float*)hip_allocate_device(2 * sizeof(float), device_id);
     }
 
     reportGpuMemory("Post-Allocation Baseline");
 }
 
 void HipPCfrSolver::freeDeviceMemory() {
-    if (compute_stream) { 
-        hipStreamDestroy(compute_stream); 
-        compute_stream = nullptr; 
+    // M1: single device; M2 will partition levels across devices.
+    for (auto& dev : device_buffers) {
+        int device_id = dev.device_id;
+        if (dev.stream) {
+            hipStreamDestroy(dev.stream);
+            dev.stream = nullptr;
+        }
+        if (dev.d_states) { hip_free_device(dev.d_states, device_id); dev.d_states = nullptr; }
+        if (dev.d_regrets) { hip_free_device(dev.d_regrets, device_id); dev.d_regrets = nullptr; }
+        if (dev.d_cum_strategies) { hip_free_device(dev.d_cum_strategies, device_id); dev.d_cum_strategies = nullptr; }
+        if (dev.d_reach_probs_in) { hip_free_device(dev.d_reach_probs_in, device_id); dev.d_reach_probs_in = nullptr; }
+        if (dev.d_reach_probs_out) { hip_free_device(dev.d_reach_probs_out, device_id); dev.d_reach_probs_out = nullptr; }
+        if (dev.d_root_reach_probs) { hip_free_device(dev.d_root_reach_probs, device_id); dev.d_root_reach_probs = nullptr; }
+        if (dev.d_leaf_utilities) { hip_free_device(dev.d_leaf_utilities, device_id); dev.d_leaf_utilities = nullptr; }
+        if (dev.d_utilities_in) { hip_free_device(dev.d_utilities_in, device_id); dev.d_utilities_in = nullptr; }
+        if (dev.d_utilities_out) { hip_free_device(dev.d_utilities_out, device_id); dev.d_utilities_out = nullptr; }
+        if (dev.d_locked) { hip_free_device(dev.d_locked, device_id); dev.d_locked = nullptr; }
+
+        if (dev.d_showdowns) { hip_free_device(dev.d_showdowns, device_id); dev.d_showdowns = nullptr; }
+        if (dev.d_showdown_combs) { hip_free_device(dev.d_showdown_combs, device_id); dev.d_showdown_combs = nullptr; }
+        if (dev.d_range_cards_0) { hip_free_device(dev.d_range_cards_0, device_id); dev.d_range_cards_0 = nullptr; }
+        if (dev.d_range_cards_1) { hip_free_device(dev.d_range_cards_1, device_id); dev.d_range_cards_1 = nullptr; }
+        if (dev.d_p0_to_p1_map) { hip_free_device(dev.d_p0_to_p1_map, device_id); dev.d_p0_to_p1_map = nullptr; }
+        if (dev.d_p1_to_p0_map) { hip_free_device(dev.d_p1_to_p0_map, device_id); dev.d_p1_to_p0_map = nullptr; }
+        if (dev.d_level_starts) { hip_free_device(dev.d_level_starts, device_id); dev.d_level_starts = nullptr; }
+        if (dev.d_level_counts) { hip_free_device(dev.d_level_counts, device_id); dev.d_level_counts = nullptr; }
+        if (dev.d_dcfr_coeffs) { hip_free_device(dev.d_dcfr_coeffs, device_id); dev.d_dcfr_coeffs = nullptr; }
+
+        if (dev.graph_exec) { hipGraphExecDestroy(dev.graph_exec); dev.graph_exec = nullptr; }
+        if (dev.graph) { hipGraphDestroy(dev.graph); dev.graph = nullptr; }
+        dev.graph_created = false;
     }
-    if (d_states) { hip_free_device(d_states); d_states = nullptr; }
-    if (d_regrets) { hip_free_device(d_regrets); d_regrets = nullptr; }
-    if (d_cum_strategies) { hip_free_device(d_cum_strategies); d_cum_strategies = nullptr; }
-    if (d_reach_probs_in) { hip_free_device(d_reach_probs_in); d_reach_probs_in = nullptr; }
-    if (d_reach_probs_out) { hip_free_device(d_reach_probs_out); d_reach_probs_out = nullptr; }
-    if (d_root_reach_probs) { hip_free_device(d_root_reach_probs); d_root_reach_probs = nullptr; }
-    if (d_leaf_utilities) { hip_free_device(d_leaf_utilities); d_leaf_utilities = nullptr; }
-    if (d_utilities_in) { hip_free_device(d_utilities_in); d_utilities_in = nullptr; }
-    if (d_utilities_out) { hip_free_device(d_utilities_out); d_utilities_out = nullptr; }
-    if (d_locked) { hip_free_device(d_locked); d_locked = nullptr; }
-
-    if (d_showdowns) { hip_free_device(d_showdowns); d_showdowns = nullptr; }
-    if (d_showdown_combs) { hip_free_device(d_showdown_combs); d_showdown_combs = nullptr; }
-    if (d_range_cards_0) { hip_free_device(d_range_cards_0); d_range_cards_0 = nullptr; }
-    if (d_range_cards_1) { hip_free_device(d_range_cards_1); d_range_cards_1 = nullptr; }
-    if (d_p0_to_p1_map) { hip_free_device(d_p0_to_p1_map); d_p0_to_p1_map = nullptr; }
-    if (d_p1_to_p0_map) { hip_free_device(d_p1_to_p0_map); d_p1_to_p0_map = nullptr; }
-    if (d_level_starts) { hip_free_device(d_level_starts); d_level_starts = nullptr; }
-    if (d_level_counts) { hip_free_device(d_level_counts); d_level_counts = nullptr; }
-    if (d_dcfr_coeffs) { hip_free_device(d_dcfr_coeffs); d_dcfr_coeffs = nullptr; }
-
-    if (hip_graph_exec) { hipGraphExecDestroy(hip_graph_exec); hip_graph_exec = nullptr; }
-    if (hip_graph) { hipGraphDestroy(hip_graph); hip_graph = nullptr; }
+    device_buffers.clear();
 }
 
 void HipPCfrSolver::copyToDevice() {
+    if (device_buffers.empty()) return;
+    auto& dev = device_buffers[0];
+    int device_id = dev.device_id;
     size_t precision_size = use_fp16 ? sizeof(uint16_t) : sizeof(float);
 
     if (use_fp16) {
@@ -501,20 +517,23 @@ void HipPCfrSolver::copyToDevice() {
             temp_fp16_cum[i] = half_float::half(h_cum_strategies[i]);
         }
 
-        hip_copy_to_device(d_regrets, temp_fp16_regrets.data(), total_trainable_size * precision_size);
-        hip_copy_to_device(d_cum_strategies, temp_fp16_cum.data(), total_trainable_size * precision_size);
+        hip_copy_to_device(dev.d_regrets, temp_fp16_regrets.data(), total_trainable_size * precision_size, device_id);
+        hip_copy_to_device(dev.d_cum_strategies, temp_fp16_cum.data(), total_trainable_size * precision_size, device_id);
     } else {
         // Initial regrets are 0, but if we resume or set custom values:
-        hip_copy_to_device(d_regrets, h_regrets.data(), total_trainable_size * precision_size);
-        hip_copy_to_device(d_cum_strategies, h_cum_strategies.data(), total_trainable_size * precision_size);
+        hip_copy_to_device(dev.d_regrets, h_regrets.data(), total_trainable_size * precision_size, device_id);
+        hip_copy_to_device(dev.d_cum_strategies, h_cum_strategies.data(), total_trainable_size * precision_size, device_id);
     }
 }
 
 void HipPCfrSolver::copyFromDevice() {
+    if (device_buffers.empty()) return;
+    auto& dev = device_buffers[0];
+    int device_id = dev.device_id;
     // Copy the final cumulative strategy weights back to the host
     if (use_fp16) {
         std::vector<half_float::half> temp_fp16(total_trainable_size);
-        hip_copy_to_host(temp_fp16.data(), d_cum_strategies, total_trainable_size * sizeof(uint16_t));
+        hip_copy_to_host(temp_fp16.data(), dev.d_cum_strategies, total_trainable_size * sizeof(uint16_t), device_id);
 
         // Convert FP16 back to FP32 for CPU storage
 #pragma omp parallel for schedule(static)
@@ -522,7 +541,7 @@ void HipPCfrSolver::copyFromDevice() {
             h_cum_strategies[i] = static_cast<float>(temp_fp16[i]);
         }
     } else {
-        hip_copy_to_host(h_cum_strategies.data(), d_cum_strategies, total_trainable_size * sizeof(float));
+        hip_copy_to_host(h_cum_strategies.data(), dev.d_cum_strategies, total_trainable_size * sizeof(float), device_id);
     }
 }
 
@@ -558,10 +577,16 @@ void HipPCfrSolver::train() {
     for (size_t i = 0; i < ranges[1].size(); ++i) {
         root_reach_probs[ranges[0].size() + i] = ranges[1][i].weight;
     }
-    hip_copy_to_device(d_reach_probs_in, root_reach_probs.data(), root_reach_probs.size() * sizeof(float));
-    hip_copy_to_device(d_root_reach_probs, root_reach_probs.data(), root_reach_probs.size() * sizeof(float));
+    // M1: single device; M2 will partition levels across devices.
+    if (device_buffers.empty()) {
+        throw std::runtime_error("HipPCfrSolver::train called with no allocated device buffers.");
+    }
+    DeviceBuffers& dev = device_buffers[0];
+    int device_id = dev.device_id;
+    hip_copy_to_device(dev.d_reach_probs_in, root_reach_probs.data(), root_reach_probs.size() * sizeof(float), device_id);
+    hip_copy_to_device(dev.d_root_reach_probs, root_reach_probs.data(), root_reach_probs.size() * sizeof(float), device_id);
     std::vector<float> check_reach(1);
-    hip_copy_to_host(check_reach.data(), d_reach_probs_in, sizeof(float));
+    hip_copy_to_host(check_reach.data(), dev.d_reach_probs_in, sizeof(float), device_id);
 
     int max_level_size = 0;
     for (const auto& pair : h_levels) {
@@ -573,7 +598,7 @@ void HipPCfrSolver::train() {
     hipHostMalloc(&h_async_buffer, total_trainable_size * sizeof(float));
 
     // BUILD HIP GRAPH via stream capture
-    if (!graph_created) {
+    if (!dev.graph_created) {
         // Initial locks sync
         std::fill(h_regrets.begin(), h_regrets.end(), 0.0f);
         std::fill(h_cum_strategies.begin(), h_cum_strategies.end(), 0.0f);
@@ -608,72 +633,72 @@ void HipPCfrSolver::train() {
         if (has_locks) {
             copyToDevice();
         }
-        hip_copy_to_device(d_locked, h_locked.data(), (total_trainable_size + 7) / 8);
+        hip_copy_to_device(dev.d_locked, h_locked.data(), (total_trainable_size + 7) / 8, device_id);
 
-        hipStreamBeginCapture(compute_stream, hipStreamCaptureModeGlobal);
+        hipStreamBeginCapture(dev.stream, hipStreamCaptureModeGlobal);
 
         // 0. memset utilities
-        hipMemsetAsync(d_utilities_in, 0, utilities_bytes_size, compute_stream);
-        hipMemsetAsync(d_utilities_out, 0, utilities_bytes_size, compute_stream);
-        hipMemsetAsync(d_leaf_utilities, 0, total_leaf_nodes * (ranges[0].size() + ranges[1].size()) * sizeof(float), compute_stream);
+        hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
+        hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
+        hipMemsetAsync(dev.d_leaf_utilities, 0, total_leaf_nodes * (ranges[0].size() + ranges[1].size()) * sizeof(float), dev.stream);
 
         // Restore root reach probabilities for Level 0
-        hipMemcpyAsync(d_reach_probs_in, d_root_reach_probs, root_reach_probs.size() * sizeof(float), hipMemcpyDeviceToDevice, compute_stream);
+        hipMemcpyAsync(dev.d_reach_probs_in, dev.d_root_reach_probs, root_reach_probs.size() * sizeof(float), hipMemcpyDeviceToDevice, dev.stream);
 
-        void* current_reach = d_reach_probs_in;
-        void* next_reach = d_reach_probs_out;
+        void* current_reach = dev.d_reach_probs_in;
+        void* next_reach = dev.d_reach_probs_out;
 
         // 1. Forward Pass & Leaves (top-down)
         for (int L = 0; L < num_levels; ++L) {
             int next_level_start = (L + 1 < num_levels) ? h_levels[L+1].first : h_states.size();
             
             hip_launch_forward_pass(
-                d_states, h_states.size(), h_levels[L].first, h_levels[L].second, next_level_start,
-                d_regrets, d_cum_strategies, current_reach, next_reach,
+                dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second, next_level_start,
+                dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
                 ranges[0].size(), ranges[1].size(), use_fp16,
-                d_range_cards_0, d_range_cards_1, d_locked,
-                compute_stream);
+                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked,
+                dev.stream);
 
             int sd_start = h_sd_levels[L].first;
             int sd_count = h_sd_levels[L].second;
             if (sd_count > 0) {
                 hip_launch_showdown_pass(
-                    d_states, sd_count, d_showdowns + sd_start, d_showdown_combs,
-                    (const float*)current_reach, (float*)d_leaf_utilities,
+                    dev.d_states, sd_count, dev.d_showdowns + sd_start, dev.d_showdown_combs,
+                    (const float*)current_reach, (float*)dev.d_leaf_utilities,
                     ranges[0].size(), ranges[1].size(),
-                    win_payoff, lose_payoff, h_levels[L].first, use_fp16, compute_stream);
+                    win_payoff, lose_payoff, h_levels[L].first, use_fp16, dev.stream);
             }
 
             hip_launch_terminal_pass(
-                d_states, h_states.size(), h_levels[L].second, h_levels[L].first,
-                (const float*)current_reach, (float*)d_leaf_utilities,
+                dev.d_states, h_states.size(), h_levels[L].second, h_levels[L].first,
+                (const float*)current_reach, (float*)dev.d_leaf_utilities,
                 ranges[0].size(), ranges[1].size(),
-                d_range_cards_0, d_range_cards_1,
-                d_p0_to_p1_map, d_p1_to_p0_map, use_fp16, compute_stream);
+                dev.d_range_cards_0, dev.d_range_cards_1,
+                dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, use_fp16, dev.stream);
 
             std::swap(current_reach, next_reach);
         }
 
         // 3. Backward Pass per level (bottom-up)
-        void* current_util = d_utilities_in;
-        void* next_util = d_utilities_out;
+        void* current_util = dev.d_utilities_in;
+        void* next_util = dev.d_utilities_out;
 
         for (int L = num_levels - 1; L >= 0; --L) {
             int next_level_start = (L + 1 < num_levels) ? h_levels[L+1].first : h_states.size();
             hip_launch_backward_pass(
-                d_states, h_states.size(), h_levels[L].first, h_levels[L].second,
-                d_regrets, d_cum_strategies,
-                nullptr, d_leaf_utilities, current_util, next_util, next_level_start,
+                dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second,
+                dev.d_regrets, dev.d_cum_strategies,
+                nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start,
                 ranges[0].size(), ranges[1].size(),
-                d_range_cards_0, d_range_cards_1, d_dcfr_coeffs, use_fp16, d_locked,
-                compute_stream);
+                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, use_fp16, dev.d_locked,
+                dev.stream);
             
             std::swap(current_util, next_util);
         }
 
-        hipStreamEndCapture(compute_stream, &hip_graph);
-        hipGraphInstantiate(&hip_graph_exec, hip_graph, nullptr, nullptr, 0);
-        graph_created = true;
+        hipStreamEndCapture(dev.stream, &dev.graph);
+        hipGraphInstantiate(&dev.graph_exec, dev.graph, nullptr, nullptr, 0);
+        dev.graph_created = true;
     }
 
     auto start_time = std::chrono::high_resolution_clock::now();
@@ -690,10 +715,10 @@ void HipPCfrSolver::train() {
         float strategy_coef = powf(f_iter / (f_iter + 1.0f), 2.0f);
         
         float h_dcfr[2] = {alpha_coef, strategy_coef};
-        hipMemcpyAsync(d_dcfr_coeffs, h_dcfr, 2 * sizeof(float), hipMemcpyHostToDevice, compute_stream);
+        hipMemcpyAsync(dev.d_dcfr_coeffs, h_dcfr, 2 * sizeof(float), hipMemcpyHostToDevice, dev.stream);
 
         // 1. Launch the entire iteration via Graph
-        hipGraphLaunch(hip_graph_exec, compute_stream);
+        hipGraphLaunch(dev.graph_exec, dev.stream);
 
         // 4. The Heartbeat (Keep the OS alive and ensure accurate timing)
         if (iter % print_interval == 0 || iter % 5 == 0) {
@@ -853,10 +878,14 @@ void HipPCfrSolver::printExpectedVramUsage() {
 // In src/solver/HipPCfrSolver.cpp
 
 void HipPCfrSolver::syncStrategiesToCpuTree() {
+    // M1: single device; M2 will partition levels across devices.
+    if (device_buffers.empty()) return;
+    DeviceBuffers& dev = device_buffers[0];
+    int device_id = dev.device_id;
     // 1. Copy the final cumulative strategy weights back to the host
     if (use_fp16) {
         std::vector<half_float::half> temp_fp16(total_trainable_size);
-        hip_copy_to_host(temp_fp16.data(), d_cum_strategies, total_trainable_size * sizeof(uint16_t));
+        hip_copy_to_host(temp_fp16.data(), dev.d_cum_strategies, total_trainable_size * sizeof(uint16_t), device_id);
 
         // Convert FP16 back to FP32 for CPU storage in parallel
 #pragma omp parallel for schedule(static)
@@ -864,7 +893,7 @@ void HipPCfrSolver::syncStrategiesToCpuTree() {
             h_cum_strategies[i] = static_cast<float>(temp_fp16[i]);
         }
     } else {
-        hip_copy_to_host(h_cum_strategies.data(), d_cum_strategies, total_trainable_size * sizeof(float));
+        hip_copy_to_host(h_cum_strategies.data(), dev.d_cum_strategies, total_trainable_size * sizeof(float), device_id);
     }
 
     // DEBUG PRINT (Only if debug is enabled, parallelized)
