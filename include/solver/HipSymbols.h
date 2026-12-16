@@ -26,6 +26,13 @@ extern "C" {
     void hip_copy_to_host(void* dst, const void* src, size_t size, int device);
     void hip_memset_device(void* ptr, int value, size_t size, int device);
 
+    // M2a: device-aware host-orchestration helpers. Synchronise the given
+    // device's stream (nullptr == legacy default stream) and allocate/free
+    // page-locked host staging buffers. No peer-copy is used anywhere.
+    void hip_sync_stream(hipStream_t stream, int device);
+    void* hip_allocate_pinned_host(size_t size);
+    void hip_free_pinned_host(void* ptr);
+
     void hip_launch_forward_pass(
         const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
         void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,

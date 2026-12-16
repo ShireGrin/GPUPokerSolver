@@ -48,6 +48,8 @@ class HipPCfrSolver : public PCfrSolver {
         void selectActiveDevices();
         void computeLevelPartition();
         void runCfrIteration(int iter);
+        // M2a: host-orchestrated multi-device train loop.
+        void runMultiDeviceTrain(const std::vector<float>& root_reach_probs);
         void copyToDevice();
         void copyFromDevice();
         void freeDeviceMemory();
