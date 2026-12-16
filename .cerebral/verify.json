@@ -13,6 +13,12 @@
       "commands": [
         ["bash", "-lc", "bash -n ci/build.sh"]
       ]
+    },
+    {
+      "name": "cpp-build",
+      "paths": ["src/", "include/", "GPUPokerSolver.pro", "ci/"],
+      "cwd": ".",
+      "commands": [["bash", "-c", "if ! command -v qmake >/dev/null 2>&1; then echo 'skipped: qmake not available' >&2; exit 0; fi; BUILD_DIR=/tmp/gps-verify-build JOBS=${JOBS:-4} bash ci/build.sh"]]
     }
   ],
   "language": "cpp",
