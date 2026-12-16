@@ -9,6 +9,15 @@
 #   CLEAN=1 bash ci/build.sh                          # wipe the build dir first
 #   QMAKE=/opt/Qt/6.11.3/gcc_64/bin/qmake bash ci/build.sh
 #
+# qmake discovery order (first match wins):
+#   1. Explicit QMAKE=... (must exist; no silent fallback)
+#   2. qmake already on PATH (e.g. GoCD agent /opt/Qt/*/gcc_64/bin)
+#   3. Common Qt prefixes (highest version wins):
+#        $HOME/Qt/*/gcc_64/bin/qmake
+#        /opt/Qt/*/gcc_64/bin/qmake
+#        /usr/lib/qt6/bin/qmake
+#        /usr/bin/qmake6
+#
 # The project is developed against Qt 6.11. A Qt5 qmake is only warned about
 # (not rejected) so the mismatch is loud in CI logs instead of silently
 # producing a differently-linked binary.
@@ -24,15 +33,34 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${REPO_ROOT}/build}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
-QMAKE_BIN="${QMAKE:-qmake}"
 
 log() { printf '\n=== %s ===\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 log "Toolchain"
-command -v "${QMAKE_BIN}" >/dev/null 2>&1 \
-    || die "${QMAKE_BIN} not found (install Qt 6, or pass QMAKE=/path/to/qmake)"
+if [ -n "${QMAKE:-}" ]; then
+    # Explicit QMAKE=... is honored exactly; fail loudly, never fall back.
+    command -v "${QMAKE}" >/dev/null 2>&1 \
+        || die "QMAKE=${QMAKE} not found or not executable (pass QMAKE=/path/to/qmake)"
+    QMAKE_BIN="${QMAKE}"
+elif command -v qmake >/dev/null 2>&1; then
+    QMAKE_BIN="$(command -v qmake)"
+else
+    # Non-interactive SSH (GoCD build-ssh) often lacks qmake on PATH; discover
+    # a Qt install under common prefixes, preferring the highest version.
+    QMAKE_BIN=""
+    for candidate in \
+        $( [ -n "${HOME:-}" ] && ls -d "${HOME}"/Qt/*/gcc_64/bin/qmake 2>/dev/null ) \
+        $(ls -d /opt/Qt/*/gcc_64/bin/qmake 2>/dev/null) \
+        /usr/lib/qt6/bin/qmake \
+        /usr/bin/qmake6; do
+        [ -x "${candidate}" ] && QMAKE_BIN="${candidate}" && break
+    done
+    [ -n "${QMAKE_BIN}" ] \
+        || die "qmake not found (install Qt 6, or pass QMAKE=/path/to/qmake)"
+fi
+echo "Using qmake: ${QMAKE_BIN}"
 "${QMAKE_BIN}" -v
 g++ --version | head -n 1
 
