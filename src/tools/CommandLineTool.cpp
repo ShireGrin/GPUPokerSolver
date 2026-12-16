@@ -173,6 +173,26 @@ void CommandLineTool::processCommand(string input) {
         else if(paramstr == "gpu_cuda") this->engine = SolverEngine::GPU_CUDA;
         else if(paramstr == "gpu_hip") this->engine = SolverEngine::GPU_HIP;
         else cout << "Unknown solver engine: " << paramstr << ". Available options: cpu, gpu_cuda, gpu_hip" << endl;
+    }else if(command == "set_gpu_mode"){
+        if(paramstr == "env"){
+            this->gpu_launch_options.mode = GpuLaunchMode::Environment;
+            this->gpu_launch_options.device_count = 0;
+        }else if(paramstr == "single"){
+            this->gpu_launch_options.mode = GpuLaunchMode::Single;
+            this->gpu_launch_options.device_count = 0;
+        }else if(paramstr == "all"){
+            this->gpu_launch_options.mode = GpuLaunchMode::MultiAll;
+            this->gpu_launch_options.device_count = 0;
+        }else{
+            try{
+                int n = stoi(paramstr);
+                if(n < 1) n = 1;
+                this->gpu_launch_options.mode = GpuLaunchMode::MultiCount;
+                this->gpu_launch_options.device_count = n;
+            }catch(...){
+                cout << "Unknown gpu mode: " << paramstr << ". Available options: env, single, all, <N>" << endl;
+            }
+        }
     }else if(command == "start_solve"){
         cout << "<<<START SOLVING>>>" << endl;
         this->ps.buildSolverOnly(
@@ -188,7 +208,8 @@ void CommandLineTool::processCommand(string input) {
                 this->use_isomorphism,
                 this->use_fp16,
                 this->thread_number,
-                this->engine
+                this->engine,
+                this->gpu_launch_options
         );
         this->ps.train(
         );

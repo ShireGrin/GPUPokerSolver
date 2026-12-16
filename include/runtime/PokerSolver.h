@@ -11,6 +11,7 @@
 #include "include/tools/PrivateRangeConverter.h"
 #include "include/solver/CfrSolver.h"
 #include "include/solver/PCfrSolver.h"
+#include "include/solver/GpuLaunchOptions.h"
 #ifdef USE_GPU_HIP
 #include "include/solver/HipPCfrSolver.h"
 #include "include/globals.h"
@@ -72,7 +73,8 @@ public:
             bool use_isomorphism,
             int use_halffloats,
             int threads,
-            SolverEngine solverEngine
+            SolverEngine solverEngine,
+            GpuLaunchOptions gpu_launch_options = {}
     );
 
 };
