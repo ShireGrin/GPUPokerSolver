@@ -7,6 +7,10 @@ export LD_LIBRARY_PATH=/opt/rocm/lib:$LD_LIBRARY_PATH
 export HSA_ENABLE_SDMA=0
 export AMD_LOG_LEVEL=0
 
+# M2a: opt into multi-GPU HIP training by default when launched via this script.
+# Set GPUPOKER_MULTI_GPU=0 to force single-GPU, or GPUPOKER_MULTI_GPU=<N> for a count.
+export GPUPOKER_MULTI_GPU="${GPUPOKER_MULTI_GPU:-1}"
+
 # Automatically load database credentials from .env if it exists
 if [ -f "$DIR/.env" ]; then
     set -a
