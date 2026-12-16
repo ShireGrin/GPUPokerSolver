@@ -43,6 +43,7 @@ HipPCfrSolver::HipPCfrSolver(
 {
 
     this->use_fp16 = use_fp16;
+    this->precision_ = GpuPrecisionConfig::fromFp16Toggle(use_fp16);
     this->gpu_launch_options_ = gpu_launch_options;
 
     // Build flat GPU state representations
@@ -681,7 +682,7 @@ void HipPCfrSolver::allocateDeviceMemory() {
     printExpectedVramUsage();
     reportGpuMemory("Pre-Allocation Baseline");
 
-    size_t precision_size = use_fp16 ? sizeof(uint16_t) : sizeof(float);
+    size_t precision_size = gpuBytesPerElement(precision_.trainable_regrets);
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
     // Precompute range card + mapping tables shared across devices.
@@ -778,9 +779,9 @@ void HipPCfrSolver::allocateDeviceMemory() {
 
         // --- Reach / utility / leaf buffers ---
         size_t local_level_rows = (size_t)std::max(1, dev.local_max_level_size);
-        size_t reach_bytes = local_level_rows * total_node_data_size * sizeof(float);
-        size_t util_bytes = local_level_rows * total_node_data_size * sizeof(float);
-        size_t leaf_bytes = (size_t)std::max(1, dev.local_leaf_count) * total_node_data_size * sizeof(float);
+        size_t reach_bytes = gpuBufferBytes(precision_.reach, local_level_rows * (size_t)total_node_data_size);
+        size_t util_bytes = gpuBufferBytes(precision_.utilities, local_level_rows * (size_t)total_node_data_size);
+        size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, dev.local_leaf_count) * (size_t)total_node_data_size);
 
         dev.d_reach_probs_in = hip_allocate_device(reach_bytes, device_id);
         dev.d_reach_probs_out = hip_allocate_device(reach_bytes, device_id);
@@ -794,7 +795,7 @@ void HipPCfrSolver::allocateDeviceMemory() {
         if (dev.d_leaf_utilities) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, device_id);
 
         if (d == 0) {
-            size_t root_bytes = (size_t)total_node_data_size * sizeof(float);
+            size_t root_bytes = gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
             dev.d_root_reach_probs = hip_allocate_device(root_bytes, device_id);
             if (dev.d_root_reach_probs) hip_memset_device(dev.d_root_reach_probs, 0, root_bytes, device_id);
         } else {
@@ -858,7 +859,7 @@ void HipPCfrSolver::allocateDeviceMemory() {
             size_t slice_bytes = (size_t)slab_count * sizeof(GpuState)
                 + 2 * local_train_bytes + local_locked_bytes
                 + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
-                + (d == 0 ? (size_t)total_node_data_size * sizeof(float) : 0)
+                + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
                 + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
                 + h_showdown_combs.size() * sizeof(GpuShowdownComb)
                 + (ranges[0].size() + ranges[1].size()) * sizeof(GpuRangeCard)
@@ -1083,16 +1084,20 @@ void HipPCfrSolver::train() {
 
     DeviceBuffers& dev = device_buffers[0];
     int device_id = dev.device_id;
-    hip_copy_to_device(dev.d_reach_probs_in, root_reach_probs.data(), root_reach_probs.size() * sizeof(float), device_id);
-    hip_copy_to_device(dev.d_root_reach_probs, root_reach_probs.data(), root_reach_probs.size() * sizeof(float), device_id);
-    std::vector<float> check_reach(1);
-    hip_copy_to_host(check_reach.data(), dev.d_reach_probs_in, sizeof(float), device_id);
+    {
+        std::vector<uint8_t> root_storage = gpuHostFloatsToStorage(root_reach_probs, precision_.reach);
+        hip_copy_to_device(dev.d_reach_probs_in, root_storage.data(), root_storage.size(), device_id);
+        hip_copy_to_device(dev.d_root_reach_probs, root_storage.data(), root_storage.size(), device_id);
+    }
+    std::vector<float> check_reach = gpuStorageToHostFloats(
+        reinterpret_cast<const uint8_t*>(dev.d_reach_probs_in), 0, precision_.reach);
+    (void)check_reach;
 
     int max_level_size = 0;
     for (const auto& pair : h_levels) {
         if (pair.second > max_level_size) max_level_size = pair.second;
     }
-    size_t utilities_bytes_size = max_level_size * total_node_data_size * sizeof(float);
+    size_t utilities_bytes_size = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
 
     float* h_async_buffer = nullptr;
     hipHostMalloc(&h_async_buffer, total_trainable_size * sizeof(float));
@@ -1140,10 +1145,10 @@ void HipPCfrSolver::train() {
         // 0. memset utilities
         hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
         hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
-        hipMemsetAsync(dev.d_leaf_utilities, 0, total_leaf_nodes * (ranges[0].size() + ranges[1].size()) * sizeof(float), dev.stream);
+        hipMemsetAsync(dev.d_leaf_utilities, 0, gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size), dev.stream);
 
         // Restore root reach probabilities for Level 0
-        hipMemcpyAsync(dev.d_reach_probs_in, dev.d_root_reach_probs, root_reach_probs.size() * sizeof(float), hipMemcpyDeviceToDevice, dev.stream);
+        hipMemcpyAsync(dev.d_reach_probs_in, dev.d_root_reach_probs, gpuBufferBytes(precision_.reach, root_reach_probs.size()), hipMemcpyDeviceToDevice, dev.stream);
 
         void* current_reach = dev.d_reach_probs_in;
         void* next_reach = dev.d_reach_probs_out;
@@ -1421,7 +1426,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
     // M2a: host-orchestrated synchronous multi-device level-range training.
     // No graph capture. Pinned-host staging for boundary exchange; no peer copies.
     const int total_node_data_size = (int)(ranges[0].size() + ranges[1].size());
-    const size_t precision_size = use_fp16 ? sizeof(uint16_t) : sizeof(float);
+    const size_t precision_size = gpuBytesPerElement(precision_.reach);
 
     float win_payoff = 1.0f;
     float lose_payoff = -1.0f;
@@ -1430,9 +1435,11 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
     {
         DeviceBuffers& d0 = device_buffers[0];
         hip_initialize_device(d0.device_id);
-        if (d0.d_reach_probs_in)
-            hip_copy_to_device(d0.d_reach_probs_in, root_reach_probs.data(),
-                               root_reach_probs.size() * sizeof(float), d0.device_id);
+        if (d0.d_reach_probs_in) {
+            std::vector<uint8_t> root_storage = gpuHostFloatsToStorage(root_reach_probs, precision_.reach);
+            hip_copy_to_device(d0.d_reach_probs_in, root_storage.data(),
+                               root_storage.size(), d0.device_id);
+        }
     }
 
     // Determine max staging bytes needed for reach/utility/leaf-halo rows.
@@ -1457,10 +1464,10 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
     for (int d = 0; d < active_device_count; ++d) {
         DeviceBuffers& dev = device_buffers[d];
         hip_initialize_device(dev.device_id);
-        size_t util_bytes = (size_t)dev.local_max_level_size * total_node_data_size * sizeof(float);
+        size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
         if (dev.d_utilities_in && util_bytes > 0) hip_memset_device(dev.d_utilities_in, 0, util_bytes, dev.device_id);
         if (dev.d_utilities_out && util_bytes > 0) hip_memset_device(dev.d_utilities_out, 0, util_bytes, dev.device_id);
-        size_t leaf_bytes = (size_t)dev.local_leaf_count * total_node_data_size * sizeof(float);
+        size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)dev.local_leaf_count * (size_t)total_node_data_size);
         if (dev.d_leaf_utilities && leaf_bytes > 0) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, dev.device_id);
     }
 
@@ -1543,10 +1550,10 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         for (int d = 0; d < active_device_count; ++d) {
             DeviceBuffers& dev = device_buffers[d];
             hip_initialize_device(dev.device_id);
-            size_t util_bytes = (size_t)dev.local_max_level_size * total_node_data_size * sizeof(float);
+            size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
             if (dev.d_utilities_in && util_bytes > 0) hip_memset_device(dev.d_utilities_in, 0, util_bytes, dev.device_id);
             if (dev.d_utilities_out && util_bytes > 0) hip_memset_device(dev.d_utilities_out, 0, util_bytes, dev.device_id);
-            size_t leaf_bytes = (size_t)dev.local_leaf_count * total_node_data_size * sizeof(float);
+            size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)dev.local_leaf_count * (size_t)total_node_data_size);
             if (dev.d_leaf_utilities && leaf_bytes > 0) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, dev.device_id);
         }
 
@@ -1554,9 +1561,11 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         {
             DeviceBuffers& d0 = device_buffers[0];
             hip_initialize_device(d0.device_id);
-            if (d0.d_reach_probs_in)
-                hip_copy_to_device(d0.d_reach_probs_in, root_reach_probs.data(),
-                                   root_reach_probs.size() * sizeof(float), d0.device_id);
+            if (d0.d_reach_probs_in) {
+                std::vector<uint8_t> root_storage = gpuHostFloatsToStorage(root_reach_probs, precision_.reach);
+                hip_copy_to_device(d0.d_reach_probs_in, root_storage.data(),
+                                   root_storage.size(), d0.device_id);
+            }
         }
 
         // DCFR coefficients to every device.
@@ -1676,10 +1685,10 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                             int dst_off = global_first_leaf - pd.leaf_base;
                             size_t lb = (size_t)leaves_in_level * (size_t)total_node_data_size * precision_size;
                             if (src_off >= 0 && dst_off >= 0 && h_stage2 && pd.d_leaf_utilities) {
-                                const char* srcp = (const char*)dev.d_leaf_utilities + (size_t)src_off * (size_t)total_node_data_size * sizeof(float);
+                                const char* srcp = (const char*)dev.d_leaf_utilities + gpuRowStrideBytes(precision_.leaf_utilities, (size_t)src_off * (size_t)total_node_data_size);
                                 hip_copy_to_host(h_stage2, srcp, lb, dev.device_id);
                                 hip_initialize_device(pd.device_id);
-                                char* dstp = (char*)pd.d_leaf_utilities + (size_t)dst_off * (size_t)total_node_data_size * sizeof(float);
+                                char* dstp = (char*)pd.d_leaf_utilities + gpuRowStrideBytes(precision_.leaf_utilities, (size_t)dst_off * (size_t)total_node_data_size);
                                 hip_copy_to_device(dstp, h_stage2, lb, pd.device_id);
                             }
                         }
@@ -1737,10 +1746,10 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                         int dst_off = global_first_leaf - pd.leaf_base;
                         size_t lb = (size_t)leaves_in_level * (size_t)total_node_data_size * precision_size;
                         if (src_off >= 0 && dst_off >= 0 && h_stage2 && pd.d_leaf_utilities) {
-                            const char* srcp = (const char*)dev.d_leaf_utilities + (size_t)src_off * (size_t)total_node_data_size * sizeof(float);
+                            const char* srcp = (const char*)dev.d_leaf_utilities + gpuRowStrideBytes(precision_.leaf_utilities, (size_t)src_off * (size_t)total_node_data_size);
                             hip_copy_to_host(h_stage2, srcp, lb, dev.device_id);
                             hip_initialize_device(pd.device_id);
-                            char* dstp = (char*)pd.d_leaf_utilities + (size_t)dst_off * (size_t)total_node_data_size * sizeof(float);
+                            char* dstp = (char*)pd.d_leaf_utilities + gpuRowStrideBytes(precision_.leaf_utilities, (size_t)dst_off * (size_t)total_node_data_size);
                             hip_copy_to_device(dstp, h_stage2, lb, pd.device_id);
                         }
                     }

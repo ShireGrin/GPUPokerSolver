@@ -18,6 +18,7 @@
 
 #include "include/solver/GpuTypes.h"
 #include "include/solver/GpuLaunchOptions.h"
+#include "include/solver/GpuPrecision.h"
 
 class HipPCfrSolver : public PCfrSolver {
     public:
@@ -67,6 +68,10 @@ class HipPCfrSolver : public PCfrSolver {
         void calculateEvs();
 
         bool use_fp16 = true;
+        // Centralized storage-format configuration derived from use_fp16.
+        // This is a PREPARATION abstraction: every allocation/copy/memset uses
+        // these per-family formats instead of ad-hoc sizeof formulas.
+        GpuPrecisionConfig precision_;
 
         // M3b: explicit GPU launch mode/device-count selection.
         GpuLaunchOptions gpu_launch_options_;
