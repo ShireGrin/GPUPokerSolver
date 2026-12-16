@@ -26,8 +26,19 @@ def process_file(src_path, dst_path):
     # Class names
     content = content.replace('HipPCfrSolver', 'CudaPCfrSolver')
     
-    # Specific API mappings
+    # Specific API mappings (order matters: most specific first)
+    # Device property type: HIP's hipDeviceProp_t -> CUDA's cudaDeviceProp
+    content = content.replace('hipDeviceProp_t', 'cudaDeviceProp')
+    # CUDA cudaDeviceProp has no gcnArchName; use compute capability instead.
+    content = content.replace('snprintf(gcn_arch, arch_len, "%s", prop.gcnArchName);',
+                              'snprintf(gcn_arch, arch_len, "sm_%d%d", prop.major, prop.minor);')
+    # 3-arg pinned host alloc (HIP hipHostMalloc(ptr, size, flags)) -> cudaHostAlloc
+    content = content.replace('hipHostMalloc(&ptr, size, hipHostMallocDefault)',
+                              'cudaHostAlloc(&ptr, size, cudaHostAllocDefault)')
+    # 2-arg pinned host alloc -> cudaMallocHost (must come after 3-arg form)
     content = content.replace('hipHostMalloc', 'cudaMallocHost')
+    # Pinned host free
+    content = content.replace('hipHostFree', 'cudaFreeHost')
     
     # Regex replacements for hip -> cuda
     content = re.sub(r'\bhip', 'cuda', content)

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 // Flat GPU representation of a game tree state (node + board deal combination)
 struct GpuState {
     int child_start_idx;   // index of first child state in the global GpuState array
