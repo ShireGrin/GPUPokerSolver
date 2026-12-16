@@ -1213,13 +1213,11 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         hip_copy_to_device(dev.d_locked, slice.data(), (size_t)nb, dev.device_id);
     }
 
+    std::vector<std::vector<PrivateCards>> player_privates(this->player_number);
+    player_privates[0] = pcm.getPreflopCards(0);
+    player_privates[1] = pcm.getPreflopCards(1);
     BestResponse br = BestResponse(
-        [&]() {
-            std::vector<std::vector<PrivateCards>> pv(this->player_number);
-            pv[0] = pcm.getPreflopCards(0);
-            pv[1] = pcm.getPreflopCards(1);
-            return pv;
-        }(),
+        player_privates,
         this->player_number, this->pcm, this->rrm, this->deck, this->debug,
         this->color_iso_offset, this->split_round, this->num_threads, this->use_halffloats);
 
