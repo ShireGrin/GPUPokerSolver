@@ -28,6 +28,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include "include/ui/handhistoryparser.h"
+#ifdef USE_GPU_HIP
+#include "include/solver/HipSymbols.h"
+#endif
 
 QSTextEdit* MainWindow::s_textEdit = 0;
 
@@ -136,6 +139,19 @@ MainWindow::MainWindow(QWidget *parent) :
         }
 #endif
     }
+#ifdef USE_GPU_HIP
+    // M0: display detected HIP GPU device count (detection only, no new widgets).
+    {
+        int hip_device_count = hip_get_device_count();
+        if (hip_device_count > 0) {
+            this->ui->solverTypeComboBox->setToolTip(
+                tr("HIP: detected %1 GPU device(s)").arg(hip_device_count));
+        } else {
+            this->ui->solverTypeComboBox->setToolTip(
+                tr("HIP: no GPU devices detected (count=%1)").arg(hip_device_count));
+        }
+    }
+#endif
     if (defaultSolverIndex == -1) defaultSolverIndex = fallbackIndex;
     this->ui->solverTypeComboBox->setCurrentIndex(defaultSolverIndex);
 
