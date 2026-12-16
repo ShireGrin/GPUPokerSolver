@@ -44,6 +44,9 @@ class HipPCfrSolver : public PCfrSolver {
         void printExpectedVramUsage();
         void setupShowdowns();
         void allocateDeviceMemory();
+        // M2a: device selection + contiguous BFS level-range partition helpers.
+        void selectActiveDevices();
+        void computeLevelPartition();
         void runCfrIteration(int iter);
         void copyToDevice();
         void copyFromDevice();
@@ -76,6 +79,25 @@ class HipPCfrSolver : public PCfrSolver {
         // across them with host-staged boundary exchange.
         struct DeviceBuffers {
             int device_id = 0;
+            // M2a: contiguous BFS level-range partition metadata + local slab
+            // rebasing bases. For the single-device path these mirror the whole
+            // tree (level_begin=0, level_end=num_levels, state_base=0, ...).
+            int level_begin = 0;          // first owned BFS level (inclusive)
+            int level_end = 0;            // one past last owned BFS level (exclusive)
+            int state_base = 0;           // global h_levels[level_begin].first
+            int local_state_count = 0;    // owned levels + next-level HALO (0 if last)
+            int owned_state_end = 0;      // state_base + owned (non-halo) states
+            int trainable_base = 0;       // global trainable offset base for local slab
+            int local_trainable_size = 0; // number of trainable slots owned
+            int leaf_base = 0;            // global leaf index base for local slab
+            int local_leaf_count = 0;     // contiguous global leaves covered locally
+            int local_max_level_size = 0; // max level size over owned + halo levels
+            int sd_base = 0;              // global showdown index base
+            int sd_count = 0;             // number of showdowns owned
+            // Boundary-exchange (host-staged) bookkeeping.
+            int next_level_count = 0;     // rows to receive from upstream device
+            bool has_halo = false;        // owns a next-level HALO slice
+            bool is_last_device = false;  // owns the last BFS level
             GpuState* d_states = nullptr;
             void* d_regrets = nullptr;         // float* or __half*
             void* d_cum_strategies = nullptr;  // float* or __half*

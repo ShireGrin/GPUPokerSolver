@@ -334,131 +334,413 @@ void HipPCfrSolver::setupShowdowns() {
     }
 }
 
-void HipPCfrSolver::allocateDeviceMemory() {
-    // M1: single device; M2 will partition levels across devices.
+// M2a: contiguous BFS level-range partition across same-arch HIP devices.
+void HipPCfrSolver::selectActiveDevices() {
     active_device_count = 1;
     device_buffers.clear();
-    device_buffers.resize(active_device_count);
-    int device_id = device_buffers[0].device_id = 0;
-    DeviceBuffers& dev = device_buffers[0];
 
-    if (!hip_initialize_device(device_id)) {
+    int visible = hip_get_device_count();
+    if (visible < 1) visible = 1;
+
+    // Parse GPUPOKER_MULTI_GPU. Default (unset) => single device.
+    int requested = 1;
+    const char* env = std::getenv("GPUPOKER_MULTI_GPU");
+    if (env && env[0] != '\0') {
+        std::string val(env);
+        std::string lower = val;
+        std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+        if (lower == "1" || lower == "true" || lower == "all") {
+            requested = visible;
+        } else {
+            char* end = nullptr;
+            long parsed = std::strtol(val.c_str(), &end, 10);
+            if (end && *end == '\0' && parsed > 1) requested = (int)parsed;
+        }
+    }
+
+    if (requested <= 1 || visible < 2) {
+        active_device_count = 1;
+        return;
+    }
+
+    // Require same gcnArchName as device 0.
+    char arch0[128] = {0};
+    size_t vram0 = 0;
+    if (!hip_get_device_info(0, nullptr, 0, arch0, sizeof(arch0), &vram0)) {
+        qWarning() << "M2a: failed to query device 0 arch; falling back to single device.";
+        active_device_count = 1;
+        return;
+    }
+
+    std::vector<int> compatible;
+    compatible.push_back(0);
+    for (int i = 1; i < visible && (int)compatible.size() < requested; ++i) {
+        char name[256] = {0};
+        char arch[128] = {0};
+        size_t vram = 0;
+        if (!hip_get_device_info(i, name, sizeof(name), arch, sizeof(arch), &vram)) {
+            qWarning() << "M2a: failed to query device" << i << "; skipping.";
+            continue;
+        }
+        if (std::strcmp(arch, arch0) != 0) {
+            qWarning() << "M2a: device" << i << "arch" << arch << "!= device 0 arch" << arch0 << "; skipping.";
+            continue;
+        }
+        compatible.push_back(i);
+    }
+
+    if ((int)compatible.size() < 2) {
+        qWarning() << "M2a: fewer than 2 same-arch compatible GPUs; falling back to single device.";
+        active_device_count = 1;
+        return;
+    }
+
+    int count = std::min((int)compatible.size(), (int)num_levels);
+    if (count < 2) {
+        qWarning() << "M2a: not enough BFS levels to partition across GPUs; falling back to single device.";
+        active_device_count = 1;
+        return;
+    }
+
+    active_device_count = count;
+    compatible.resize(count);
+
+    device_buffers.resize(active_device_count);
+    for (int d = 0; d < active_device_count; ++d) {
+        device_buffers[d].device_id = compatible[d];
+    }
+
+    QString ids;
+    for (int d = 0; d < active_device_count; ++d) {
+        if (d) ids += ", ";
+        ids += QString::number(device_buffers[d].device_id);
+    }
+    qDebug().noquote() << "M2a: multi-GPU enabled; selected" << active_device_count
+                       << "device(s) [" << ids << "] arch=" << arch0;
+}
+
+void HipPCfrSolver::computeLevelPartition() {
+    // Estimate per-level memory demand (states + trainable) to balance slices.
+    // Reach/utility/leaf buffers scale with local_max_level_size, which is
+    // derived per device below; here we weight by state count for balancing.
+    std::vector<long double> level_weight(num_levels, 0.0L);
+    long double total_weight = 0.0L;
+    for (int L = 0; L < num_levels; ++L) {
+        int level_start = h_levels[L].first;
+        int level_size = h_levels[L].second;
+        long double w = (long double)level_size;
+        for (int i = level_start; i < level_start + level_size; ++i) {
+            if (unpack_node_type(h_states[i].packed) == (int)GameTreeNode::ACTION) {
+                w += (long double)h_states[i].range_size * unpack_action_count(h_states[i].packed);
+            }
+        }
+        level_weight[L] = w;
+        total_weight += w;
+    }
+
+    int N = active_device_count;
+    long double target = total_weight / (long double)N;
+    int L = 0;
+    for (int d = 0; d < N; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        dev.level_begin = L;
+        int remaining_levels = num_levels - L;
+        int remaining_devices = N - d;
+        int max_take = remaining_levels - (remaining_devices - 1);
+        long double acc = 0.0L;
+        int take = 0;
+        while (take < max_take) {
+            if (take > 0 && acc + level_weight[L] * 0.5L >= target) break;
+            acc += level_weight[L];
+            ++L;
+            ++take;
+        }
+        if (take == 0) { acc += level_weight[L]; ++L; take = 1; }
+        dev.level_end = L;
+    }
+    device_buffers[N - 1].level_end = num_levels;
+
+    // Derive per-device rebasing bases and local slab sizes.
+    for (int d = 0; d < N; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        dev.state_base = h_levels[dev.level_begin].first;
+        int owned_states = 0;
+        for (int L = dev.level_begin; L < dev.level_end; ++L) owned_states += h_levels[L].second;
+        dev.owned_state_end = dev.state_base + owned_states;
+        dev.is_last_device = (dev.level_end >= num_levels);
+        dev.has_halo = !dev.is_last_device;
+        dev.next_level_count = dev.has_halo ? h_levels[dev.level_end].second : 0;
+        dev.local_state_count = owned_states + dev.next_level_count;
+
+        dev.local_max_level_size = 0;
+        for (int L = dev.level_begin; L < dev.level_end; ++L) {
+            if (h_levels[L].second > dev.local_max_level_size) dev.local_max_level_size = h_levels[L].second;
+        }
+        if (dev.has_halo && h_levels[dev.level_end].second > dev.local_max_level_size) {
+            dev.local_max_level_size = h_levels[dev.level_end].second;
+        }
+
+        // Trainable base = min owned action offset.
+        int trainable_base = -1;
+        int local_trainable = 0;
+        for (int L = dev.level_begin; L < dev.level_end; ++L) {
+            int level_start = h_levels[L].first;
+            int level_size = h_levels[L].second;
+            for (int i = level_start; i < level_start + level_size; ++i) {
+                if (unpack_node_type(h_states[i].packed) == (int)GameTreeNode::ACTION) {
+                    int off = h_states[i].trainable_offset;
+                    if (off >= 0 && (trainable_base < 0 || off < trainable_base)) trainable_base = off;
+                    local_trainable += unpack_action_count(h_states[i].packed) * h_states[i].range_size;
+                }
+            }
+        }
+        dev.trainable_base = (trainable_base < 0) ? 0 : trainable_base;
+        dev.local_trainable_size = local_trainable;
+
+        // Leaf base = min global leaf index among local states (owned + halo).
+        int leaf_min = -1, leaf_max = -1;
+        for (int i = dev.state_base; i < dev.state_base + dev.local_state_count; ++i) {
+            int nt = unpack_node_type(h_states[i].packed);
+            if (nt == (int)GameTreeNode::SHOWDOWN || nt == (int)GameTreeNode::TERMINAL) {
+                int leaf = h_states[i].child_start_idx;
+                if (leaf_min < 0 || leaf < leaf_min) leaf_min = leaf;
+                if (leaf > leaf_max) leaf_max = leaf;
+            }
+        }
+        dev.leaf_base = (leaf_min < 0) ? 0 : leaf_min;
+        dev.local_leaf_count = (leaf_min < 0) ? 0 : (leaf_max - leaf_min + 1);
+
+        // Showdown slice for owned levels.
+        int sd_base = -1, sd_count = 0;
+        for (int L = dev.level_begin; L < dev.level_end; ++L) {
+            int lvl_sd_start = h_sd_levels[L].first;
+            int lvl_sd_count = h_sd_levels[L].second;
+            if (lvl_sd_count > 0) {
+                if (sd_base < 0) sd_base = lvl_sd_start;
+                sd_count += lvl_sd_count;
+            }
+        }
+        dev.sd_base = (sd_base < 0) ? 0 : sd_base;
+        dev.sd_count = sd_count;
+    }
+}
+
+void HipPCfrSolver::allocateDeviceMemory() {
+    device_buffers.clear();
+    selectActiveDevices();
+    if (device_buffers.empty()) {
+        device_buffers.resize(active_device_count);
+        device_buffers[0].device_id = 0;
+    }
+
+    if (!hip_initialize_device(device_buffers[0].device_id)) {
         throw std::runtime_error("Failed to initialize AMD GPU device via HIP.");
     }
 
     // M0: report detected HIP devices (detection only, single-GPU path unchanged).
     logDetectedGpuDevices();
 
+    if (active_device_count == 1) {
+        DeviceBuffers& dev = device_buffers[0];
+        dev.level_begin = 0;
+        dev.level_end = num_levels;
+        dev.state_base = 0;
+        dev.local_state_count = (int)h_states.size();
+        dev.owned_state_end = (int)h_states.size();
+        dev.has_halo = false;
+        dev.is_last_device = true;
+        dev.next_level_count = 0;
+        dev.trainable_base = 0;
+        dev.local_trainable_size = total_trainable_size;
+        dev.leaf_base = 0;
+        dev.local_leaf_count = total_leaf_nodes;
+        dev.sd_base = 0;
+        dev.sd_count = (int)h_showdowns.size();
+    }
+    computeLevelPartition();
+
     int least_priority, greatest_priority;
     hipDeviceGetStreamPriorityRange(&least_priority, &greatest_priority);
-    hipStreamCreateWithPriority(&dev.stream, hipStreamDefault, least_priority);
+
+    for (int d = 0; d < active_device_count; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        if (!hip_initialize_device(dev.device_id)) {
+            throw std::runtime_error("Failed to initialize AMD GPU device via HIP.");
+        }
+        hipStreamCreateWithPriority(&dev.stream, hipStreamDefault, least_priority);
+        if (active_device_count > 1) dev.graph_created = false;
+    }
 
     // Run the detailed prediction dashboard before allocations hit the driver
     printExpectedVramUsage();
     reportGpuMemory("Pre-Allocation Baseline");
 
     size_t precision_size = use_fp16 ? sizeof(uint16_t) : sizeof(float);
-
-    // Allocate GPU states
-    dev.d_states = (GpuState*)hip_allocate_device(h_states.size() * sizeof(GpuState), device_id);
-    hip_copy_to_device(dev.d_states, h_states.data(), h_states.size() * sizeof(GpuState), device_id);
-
-    // Allocate regrets, strategies, and cumulative strategies buffers
-    dev.d_regrets = hip_allocate_device(total_trainable_size * precision_size, device_id);
-    dev.d_cum_strategies = hip_allocate_device(total_trainable_size * precision_size, device_id);
-    size_t locked_bytes = (total_trainable_size + 7) / 8;
-    dev.d_locked = (uint8_t*)hip_allocate_device(locked_bytes, device_id);
-
-    hip_memset_device(dev.d_regrets, 0, total_trainable_size * precision_size, device_id);
-    hip_memset_device(dev.d_cum_strategies, 0, total_trainable_size * precision_size, device_id);
-    hip_memset_device(dev.d_locked, 0, (total_trainable_size + 7) / 8, device_id);
-
-
-    // Allocate reach probabilities and utilities flat arrays
-    // We MUST store both players' data independently at every state!
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
-    int max_level_size = 0;
+    // Precompute range card + mapping tables shared across devices.
+    std::vector<GpuRangeCard> h_range_cards_0(ranges[0].size());
+    for (size_t i = 0; i < ranges[0].size(); ++i) {
+        h_range_cards_0[i].card1 = ranges[0][i].card1;
+        h_range_cards_0[i].card2 = ranges[0][i].card2;
+    }
+    std::vector<GpuRangeCard> h_range_cards_1(ranges[1].size());
+    for (size_t i = 0; i < ranges[1].size(); ++i) {
+        h_range_cards_1[i].card1 = ranges[1][i].card1;
+        h_range_cards_1[i].card2 = ranges[1][i].card2;
+    }
+    std::vector<int> h_p0_to_p1(ranges[0].size(), -1);
+    std::vector<int> h_p1_to_p0(ranges[1].size(), -1);
+    for (size_t i = 0; i < ranges[0].size(); ++i) {
+        h_p0_to_p1[i] = pcm.indPlayer2Player(0, 1, i);
+    }
+    for (size_t i = 0; i < ranges[1].size(); ++i) {
+        h_p1_to_p0[i] = pcm.indPlayer2Player(1, 0, i);
+    }
+    std::vector<int> h_level_starts;
+    std::vector<int> h_level_counts;
     for (const auto& pair : h_levels) {
-        if (pair.second > max_level_size) max_level_size = pair.second;
+        h_level_starts.push_back(pair.first);
+        h_level_counts.push_back(pair.second);
     }
 
-    size_t utilities_bytes = (size_t)max_level_size * total_node_data_size * sizeof(float);
-    size_t leaf_utilities_bytes = (size_t)total_leaf_nodes * total_node_data_size * sizeof(float);
-    size_t reach_probs_bytes = (size_t)max_level_size * total_node_data_size * sizeof(float);
+    for (int d = 0; d < active_device_count; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        int device_id = dev.device_id;
 
-    dev.d_reach_probs_in = hip_allocate_device(reach_probs_bytes, device_id);
-    dev.d_reach_probs_out = hip_allocate_device(reach_probs_bytes, device_id);
-    dev.d_root_reach_probs = hip_allocate_device(total_node_data_size * sizeof(float), device_id);
-    
-    dev.d_leaf_utilities = hip_allocate_device(leaf_utilities_bytes, device_id);
-    dev.d_utilities_in = hip_allocate_device(utilities_bytes, device_id);
-    dev.d_utilities_out = hip_allocate_device(utilities_bytes, device_id);
-
-    hip_memset_device(dev.d_reach_probs_in, 0, reach_probs_bytes, device_id);
-    hip_memset_device(dev.d_reach_probs_out, 0, reach_probs_bytes, device_id);
-    
-    hip_memset_device(dev.d_leaf_utilities, 0, leaf_utilities_bytes, device_id);
-    hip_memset_device(dev.d_utilities_in, 0, utilities_bytes, device_id);
-    hip_memset_device(dev.d_utilities_out, 0, utilities_bytes, device_id);
-
-    if (!h_showdowns.empty()) {
-        dev.d_showdowns = (ShowdownPrecalc*)hip_allocate_device(h_showdowns.size() * sizeof(ShowdownPrecalc), device_id);
-        hip_copy_to_device(dev.d_showdowns, h_showdowns.data(), h_showdowns.size() * sizeof(ShowdownPrecalc), device_id);
-
-        dev.d_showdown_combs = (GpuShowdownComb*)hip_allocate_device(h_showdown_combs.size() * sizeof(GpuShowdownComb), device_id);
-        hip_copy_to_device(dev.d_showdown_combs, h_showdown_combs.data(), h_showdown_combs.size() * sizeof(GpuShowdownComb), device_id);
-    }
-
-    // Upload range card data for blocker calculations
-    {
-        std::vector<GpuRangeCard> h_range_cards_0(ranges[0].size());
-        for (size_t i = 0; i < ranges[0].size(); ++i) {
-            h_range_cards_0[i].card1 = ranges[0][i].card1;
-            h_range_cards_0[i].card2 = ranges[0][i].card2;
+        // --- Local rebased GpuState slab ---
+        int slab_count = std::max(1, dev.local_state_count);
+        std::vector<GpuState> local_states(slab_count);
+        for (int i = 0; i < dev.local_state_count; ++i) {
+            GpuState s = h_states[dev.state_base + i];
+            int nt = unpack_node_type(s.packed);
+            bool is_leaf = (nt == (int)GameTreeNode::SHOWDOWN || nt == (int)GameTreeNode::TERMINAL);
+            if (is_leaf) {
+                s.child_start_idx -= dev.leaf_base;
+            } else {
+                if (s.child_start_idx >= dev.state_base) {
+                    s.child_start_idx -= dev.state_base;
+                } else {
+                    s.child_start_idx = -1;
+                }
+            }
+            bool in_owned = (dev.state_base + i) < dev.owned_state_end;
+            if (nt == (int)GameTreeNode::ACTION && in_owned && s.trainable_offset >= 0) {
+                s.trainable_offset -= dev.trainable_base;
+            } else if (nt == (int)GameTreeNode::ACTION) {
+                s.trainable_offset = -1; // halo action state
+            }
+            local_states[i] = s;
         }
-        dev.d_range_cards_0 = (GpuRangeCard*)hip_allocate_device(h_range_cards_0.size() * sizeof(GpuRangeCard), device_id);
-        hip_copy_to_device(dev.d_range_cards_0, h_range_cards_0.data(), h_range_cards_0.size() * sizeof(GpuRangeCard), device_id);
-
-        std::vector<GpuRangeCard> h_range_cards_1(ranges[1].size());
-        for (size_t i = 0; i < ranges[1].size(); ++i) {
-            h_range_cards_1[i].card1 = ranges[1][i].card1;
-            h_range_cards_1[i].card2 = ranges[1][i].card2;
+        dev.d_states = (GpuState*)hip_allocate_device((size_t)slab_count * sizeof(GpuState), device_id);
+        if (dev.d_states) {
+            hip_copy_to_device(dev.d_states, local_states.data(), (size_t)slab_count * sizeof(GpuState), device_id);
         }
-        dev.d_range_cards_1 = (GpuRangeCard*)hip_allocate_device(h_range_cards_1.size() * sizeof(GpuRangeCard), device_id);
-        hip_copy_to_device(dev.d_range_cards_1, h_range_cards_1.data(), h_range_cards_1.size() * sizeof(GpuRangeCard), device_id);
-    }
 
-    // Upload player-to-player index mapping for same-hand correction
-    {
-        std::vector<int> h_p0_to_p1(ranges[0].size(), -1);
-        std::vector<int> h_p1_to_p0(ranges[1].size(), -1);
-        for (size_t i = 0; i < ranges[0].size(); ++i) {
-            h_p0_to_p1[i] = pcm.indPlayer2Player(0, 1, i);
+        // --- Trainable slices (regrets / cum / locked) ---
+        size_t local_train_bytes = (size_t)std::max(1, dev.local_trainable_size) * precision_size;
+        dev.d_regrets = hip_allocate_device(local_train_bytes, device_id);
+        dev.d_cum_strategies = hip_allocate_device(local_train_bytes, device_id);
+        size_t local_locked_bytes = (size_t)std::max(1, (dev.local_trainable_size + 7) / 8);
+        dev.d_locked = (uint8_t*)hip_allocate_device(local_locked_bytes, device_id);
+        if (dev.d_regrets) hip_memset_device(dev.d_regrets, 0, local_train_bytes, device_id);
+        if (dev.d_cum_strategies) hip_memset_device(dev.d_cum_strategies, 0, local_train_bytes, device_id);
+        if (dev.d_locked) hip_memset_device(dev.d_locked, 0, local_locked_bytes, device_id);
+
+        if (dev.local_trainable_size > 0 && dev.trainable_base + dev.local_trainable_size <= total_trainable_size) {
+            int n = dev.local_trainable_size;
+            if (use_fp16) {
+                std::vector<half_float::half> tmp_reg(n), tmp_cum(n);
+                for (int i = 0; i < n; ++i) {
+                    tmp_reg[i] = half_float::half(h_regrets[dev.trainable_base + i]);
+                    tmp_cum[i] = half_float::half(h_cum_strategies[dev.trainable_base + i]);
+                }
+                if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, tmp_reg.data(), (size_t)n * precision_size, device_id);
+                if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, tmp_cum.data(), (size_t)n * precision_size, device_id);
+            } else {
+                if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, h_regrets.data() + dev.trainable_base, (size_t)n * precision_size, device_id);
+                if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, h_cum_strategies.data() + dev.trainable_base, (size_t)n * precision_size, device_id);
+            }
+            // Build d_locked bit-by-bit from global h_locked (may be unaligned).
+            std::vector<uint8_t> tmp_locked(local_locked_bytes, 0);
+            for (int i = 0; i < n; ++i) {
+                int g = dev.trainable_base + i;
+                if ((h_locked[g >> 3] >> (g & 7)) & 1) tmp_locked[i >> 3] |= (1 << (i & 7));
+            }
+            if (dev.d_locked) hip_copy_to_device(dev.d_locked, tmp_locked.data(), local_locked_bytes, device_id);
         }
-        for (size_t i = 0; i < ranges[1].size(); ++i) {
-            h_p1_to_p0[i] = pcm.indPlayer2Player(1, 0, i);
+
+        // --- Reach / utility / leaf buffers ---
+        size_t local_level_rows = (size_t)std::max(1, dev.local_max_level_size);
+        size_t reach_bytes = local_level_rows * total_node_data_size * sizeof(float);
+        size_t util_bytes = local_level_rows * total_node_data_size * sizeof(float);
+        size_t leaf_bytes = (size_t)std::max(1, dev.local_leaf_count) * total_node_data_size * sizeof(float);
+
+        dev.d_reach_probs_in = hip_allocate_device(reach_bytes, device_id);
+        dev.d_reach_probs_out = hip_allocate_device(reach_bytes, device_id);
+        dev.d_utilities_in = hip_allocate_device(util_bytes, device_id);
+        dev.d_utilities_out = hip_allocate_device(util_bytes, device_id);
+        dev.d_leaf_utilities = hip_allocate_device(leaf_bytes, device_id);
+        if (dev.d_reach_probs_in) hip_memset_device(dev.d_reach_probs_in, 0, reach_bytes, device_id);
+        if (dev.d_reach_probs_out) hip_memset_device(dev.d_reach_probs_out, 0, reach_bytes, device_id);
+        if (dev.d_utilities_in) hip_memset_device(dev.d_utilities_in, 0, util_bytes, device_id);
+        if (dev.d_utilities_out) hip_memset_device(dev.d_utilities_out, 0, util_bytes, device_id);
+        if (dev.d_leaf_utilities) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, device_id);
+
+        if (d == 0) {
+            size_t root_bytes = (size_t)total_node_data_size * sizeof(float);
+            dev.d_root_reach_probs = hip_allocate_device(root_bytes, device_id);
+            if (dev.d_root_reach_probs) hip_memset_device(dev.d_root_reach_probs, 0, root_bytes, device_id);
+        } else {
+            dev.d_root_reach_probs = nullptr;
         }
-        dev.d_p0_to_p1_map = (int*)hip_allocate_device(h_p0_to_p1.size() * sizeof(int), device_id);
-        hip_copy_to_device(dev.d_p0_to_p1_map, h_p0_to_p1.data(), h_p0_to_p1.size() * sizeof(int), device_id);
-        dev.d_p1_to_p0_map = (int*)hip_allocate_device(h_p1_to_p0.size() * sizeof(int), device_id);
-        hip_copy_to_device(dev.d_p1_to_p0_map, h_p1_to_p0.data(), h_p1_to_p0.size() * sizeof(int), device_id);
-    }
 
-    // Allocate level boundaries and DCFR coefficients
-    {
-        std::vector<int> h_level_starts;
-        std::vector<int> h_level_counts;
-        for (const auto& pair : h_levels) {
-            h_level_starts.push_back(pair.first);
-            h_level_counts.push_back(pair.second);
+        // --- Showdowns slice ---
+        if (dev.sd_count > 0 && !h_showdowns.empty()) {
+            std::vector<ShowdownPrecalc> slice(dev.sd_count);
+            for (int i = 0; i < dev.sd_count; ++i) {
+                ShowdownPrecalc c = h_showdowns[dev.sd_base + i];
+                c.state_idx -= dev.state_base;
+                slice[i] = c;
+            }
+            dev.d_showdowns = (ShowdownPrecalc*)hip_allocate_device((size_t)dev.sd_count * sizeof(ShowdownPrecalc), device_id);
+            if (dev.d_showdowns) hip_copy_to_device(dev.d_showdowns, slice.data(), (size_t)dev.sd_count * sizeof(ShowdownPrecalc), device_id);
+        } else {
+            dev.d_showdowns = nullptr;
         }
-        dev.d_level_starts = (int*)hip_allocate_device(h_level_starts.size() * sizeof(int), device_id);
-        hip_copy_to_device(dev.d_level_starts, h_level_starts.data(), h_level_starts.size() * sizeof(int), device_id);
 
-        dev.d_level_counts = (int*)hip_allocate_device(h_level_counts.size() * sizeof(int), device_id);
-        hip_copy_to_device(dev.d_level_counts, h_level_counts.data(), h_level_counts.size() * sizeof(int), device_id);
+        if (!h_showdown_combs.empty()) {
+            dev.d_showdown_combs = (GpuShowdownComb*)hip_allocate_device(h_showdown_combs.size() * sizeof(GpuShowdownComb), device_id);
+            if (dev.d_showdown_combs) hip_copy_to_device(dev.d_showdown_combs, h_showdown_combs.data(), h_showdown_combs.size() * sizeof(GpuShowdownComb), device_id);
+        }
 
+        // --- Range cards + maps (duplicated full per device) ---
+        if (!h_range_cards_0.empty()) {
+            dev.d_range_cards_0 = (GpuRangeCard*)hip_allocate_device(h_range_cards_0.size() * sizeof(GpuRangeCard), device_id);
+            if (dev.d_range_cards_0) hip_copy_to_device(dev.d_range_cards_0, h_range_cards_0.data(), h_range_cards_0.size() * sizeof(GpuRangeCard), device_id);
+        }
+        if (!h_range_cards_1.empty()) {
+            dev.d_range_cards_1 = (GpuRangeCard*)hip_allocate_device(h_range_cards_1.size() * sizeof(GpuRangeCard), device_id);
+            if (dev.d_range_cards_1) hip_copy_to_device(dev.d_range_cards_1, h_range_cards_1.data(), h_range_cards_1.size() * sizeof(GpuRangeCard), device_id);
+        }
+        if (!h_p0_to_p1.empty()) {
+            dev.d_p0_to_p1_map = (int*)hip_allocate_device(h_p0_to_p1.size() * sizeof(int), device_id);
+            if (dev.d_p0_to_p1_map) hip_copy_to_device(dev.d_p0_to_p1_map, h_p0_to_p1.data(), h_p0_to_p1.size() * sizeof(int), device_id);
+        }
+        if (!h_p1_to_p0.empty()) {
+            dev.d_p1_to_p0_map = (int*)hip_allocate_device(h_p1_to_p0.size() * sizeof(int), device_id);
+            if (dev.d_p1_to_p0_map) hip_copy_to_device(dev.d_p1_to_p0_map, h_p1_to_p0.data(), h_p1_to_p0.size() * sizeof(int), device_id);
+        }
+
+        // --- Level boundaries + DCFR coeffs (duplicated full per device) ---
+        if (!h_level_starts.empty()) {
+            dev.d_level_starts = (int*)hip_allocate_device(h_level_starts.size() * sizeof(int), device_id);
+            if (dev.d_level_starts) hip_copy_to_device(dev.d_level_starts, h_level_starts.data(), h_level_starts.size() * sizeof(int), device_id);
+        }
+        if (!h_level_counts.empty()) {
+            dev.d_level_counts = (int*)hip_allocate_device(h_level_counts.size() * sizeof(int), device_id);
+            if (dev.d_level_counts) hip_copy_to_device(dev.d_level_counts, h_level_counts.data(), h_level_counts.size() * sizeof(int), device_id);
+        }
         dev.d_dcfr_coeffs = (float*)hip_allocate_device(2 * sizeof(float), device_id);
     }
 
