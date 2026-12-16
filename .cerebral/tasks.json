@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "python_syntax",
+      "description": "Byte-compile every Python file under scripts/, src/resources/python/ and database/.",
+      "cwd": ".",
+      "command": ["bash", "-c", "export PYTHONPYCACHEPREFIX=$(mktemp -d) && find scripts src/resources/python database -name '*.py' -print0 | xargs -0 -r python3 -m py_compile"],
+      "mutates_worktree": false
+    },
+    {
+      "id": "shell_syntax",
+      "description": "Syntax-check ci/build.sh, build-AppImage.sh, bundle.sh and run.sh.",
+      "cwd": ".",
+      "command": ["bash", "-c", "for f in ci/build.sh build-AppImage.sh bundle.sh run.sh; do bash -n \"$f\" || exit 1; done"],
+      "mutates_worktree": false
+    },
+    {
+      "id": "ci_build",
+      "description": "Out-of-source qmake build via ci/build.sh (reports whether nvcc/HIPCC are enabled).",
+      "cwd": ".",
+      "command": ["bash", "ci/build.sh"],
+      "mutates_worktree": true
+    }
+  ]
+}
