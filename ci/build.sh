@@ -12,11 +12,16 @@
 # qmake discovery order (first match wins):
 #   1. Explicit QMAKE=... (must exist; no silent fallback)
 #   2. qmake already on PATH (e.g. GoCD agent /opt/Qt/*/gcc_64/bin)
-#   3. Common Qt prefixes (highest version wins):
+#   3. Common Qt prefixes, searched in this order (first executable wins):
 #        $HOME/Qt/*/gcc_64/bin/qmake
 #        /opt/Qt/*/gcc_64/bin/qmake
+#        /mnt/*/Qt/*/gcc_64/bin/qmake       (Qt on mounted external drives)
+#        /media/*/Qt/*/gcc_64/bin/qmake     (Qt on auto-mounted media)
 #        /usr/lib/qt6/bin/qmake
 #        /usr/bin/qmake6
+#      Within each globbed group the highest version sorts last, so the last
+#      executable match in a group is used; the first group that yields any
+#      executable match wins over later groups.
 #
 # The project is developed against Qt 6.11. A Qt5 qmake is only warned about
 # (not rejected) so the mismatch is loud in CI logs instead of silently
@@ -50,13 +55,19 @@ else
     # Non-interactive SSH (GoCD build-ssh) often lacks qmake on PATH; discover
     # a Qt install under common prefixes, preferring the highest version.
     QMAKE_BIN=""
+    # nullglob keeps unmatched globs from expanding to a literal pattern; the
+    # [ -x ] guard then skips non-executables safely under `set -euo pipefail`.
+    shopt -s nullglob
     for candidate in \
-        $( [ -n "${HOME:-}" ] && ls -d "${HOME}"/Qt/*/gcc_64/bin/qmake 2>/dev/null ) \
-        $(ls -d /opt/Qt/*/gcc_64/bin/qmake 2>/dev/null) \
+        ${HOME:+"${HOME}"/Qt/*/gcc_64/bin/qmake} \
+        /opt/Qt/*/gcc_64/bin/qmake \
+        /mnt/*/Qt/*/gcc_64/bin/qmake \
+        /media/*/Qt/*/gcc_64/bin/qmake \
         /usr/lib/qt6/bin/qmake \
         /usr/bin/qmake6; do
         [ -x "${candidate}" ] && QMAKE_BIN="${candidate}" && break
     done
+    shopt -u nullglob
     [ -n "${QMAKE_BIN}" ] \
         || die "qmake not found (install Qt 6, or pass QMAKE=/path/to/qmake)"
 fi
