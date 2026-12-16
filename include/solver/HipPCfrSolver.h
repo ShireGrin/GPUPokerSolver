@@ -50,6 +50,10 @@ class HipPCfrSolver : public PCfrSolver {
         void runCfrIteration(int iter);
         // M2a: host-orchestrated multi-device train loop.
         void runMultiDeviceTrain(const std::vector<float>& root_reach_probs);
+        // M2b: capture one forward + one backward graph per device for the
+        // multi-device path. Returns true only if ALL devices captured both
+        // graphs; on failure partially created graphs are destroyed.
+        bool captureMultiDeviceGraphs();
         void copyToDevice();
         void copyFromDevice();
         void freeDeviceMemory();
@@ -120,9 +124,20 @@ class HipPCfrSolver : public PCfrSolver {
             int* d_p0_to_p1_map = nullptr;
             int* d_p1_to_p0_map = nullptr;
             hipStream_t stream = nullptr;
+            // M1 single-device whole-tree graph (unchanged).
             hipGraph_t graph = nullptr;
             hipGraphExec_t graph_exec = nullptr;
             bool graph_created = false;
+            // M2b: multi-device per-device forward/backward graphs.
+            hipGraph_t graph_forward = nullptr;
+            hipGraphExec_t graph_forward_exec = nullptr;
+            bool graph_forward_created = false;
+            hipGraph_t graph_backward = nullptr;
+            hipGraphExec_t graph_backward_exec = nullptr;
+            bool graph_backward_created = false;
+            // Fixed boundary endpoints (set after capture ping-pong parity).
+            void* d_reach_boundary = nullptr;
+            void* d_utilities_boundary = nullptr;
         };
 
         int total_leaf_nodes = 0;

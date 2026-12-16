@@ -776,9 +776,19 @@ void HipPCfrSolver::freeDeviceMemory() {
         if (dev.d_level_counts) { hip_free_device(dev.d_level_counts, device_id); dev.d_level_counts = nullptr; }
         if (dev.d_dcfr_coeffs) { hip_free_device(dev.d_dcfr_coeffs, device_id); dev.d_dcfr_coeffs = nullptr; }
 
+        hip_initialize_device(device_id);
         if (dev.graph_exec) { hipGraphExecDestroy(dev.graph_exec); dev.graph_exec = nullptr; }
         if (dev.graph) { hipGraphDestroy(dev.graph); dev.graph = nullptr; }
         dev.graph_created = false;
+        // M2b: destroy per-device forward/backward graphs.
+        if (dev.graph_forward_exec) { hipGraphExecDestroy(dev.graph_forward_exec); dev.graph_forward_exec = nullptr; }
+        if (dev.graph_forward) { hipGraphDestroy(dev.graph_forward); dev.graph_forward = nullptr; }
+        dev.graph_forward_created = false;
+        if (dev.graph_backward_exec) { hipGraphExecDestroy(dev.graph_backward_exec); dev.graph_backward_exec = nullptr; }
+        if (dev.graph_backward) { hipGraphDestroy(dev.graph_backward); dev.graph_backward = nullptr; }
+        dev.graph_backward_created = false;
+        dev.d_reach_boundary = nullptr;
+        dev.d_utilities_boundary = nullptr;
     }
     device_buffers.clear();
 }
@@ -1119,6 +1129,148 @@ void HipPCfrSolver::train() {
     freeDeviceMemory();
 }
 
+bool HipPCfrSolver::captureMultiDeviceGraphs() {
+    // M2b: capture ONE forward graph + ONE backward graph per device for the
+    // multi-device level-range split. Cross-device boundary exchange, stream
+    // syncs, utility zeroing, root-reach restore and DCFR coeff uploads all
+    // stay OUTSIDE capture (they are host-orchestrated per iteration).
+    const int total_node_data_size = (int)(ranges[0].size() + ranges[1].size());
+
+    float win_payoff = 1.0f;
+    float lose_payoff = -1.0f;
+
+    auto destroy_partial = [&]() {
+        for (int d = 0; d < active_device_count; ++d) {
+            DeviceBuffers& dev = device_buffers[d];
+            hip_initialize_device(dev.device_id);
+            if (dev.graph_forward_exec) { hipGraphExecDestroy(dev.graph_forward_exec); dev.graph_forward_exec = nullptr; }
+            if (dev.graph_forward) { hipGraphDestroy(dev.graph_forward); dev.graph_forward = nullptr; }
+            if (dev.graph_backward_exec) { hipGraphExecDestroy(dev.graph_backward_exec); dev.graph_backward_exec = nullptr; }
+            if (dev.graph_backward) { hipGraphDestroy(dev.graph_backward); dev.graph_backward = nullptr; }
+            dev.graph_forward_created = false;
+            dev.graph_backward_created = false;
+            dev.d_reach_boundary = nullptr;
+            dev.d_utilities_boundary = nullptr;
+        }
+    };
+
+    for (int d = 0; d < active_device_count; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        hip_initialize_device(dev.device_id);
+
+        // ---------- Forward graph (top-down over owned levels) ----------
+        {
+            void* current_reach = dev.d_reach_probs_in;
+            void* next_reach = dev.d_reach_probs_out;
+            hipError_t cap = hipStreamBeginCapture(dev.stream, hipStreamCaptureModeGlobal);
+            if (cap != hipSuccess) {
+                qWarning() << "M2b: hipStreamBeginCapture(forward) failed on device" << dev.device_id << ":" << hipGetErrorString(cap) << "- falling back to M2a manual path.";
+                destroy_partial();
+                return false;
+            }
+            for (int L = dev.level_begin; L < dev.level_end; ++L) {
+                int level_start_local = h_levels[L].first - dev.state_base;
+                int next_global_first = (L + 1 < num_levels) ? h_levels[L + 1].first : (dev.state_base + dev.local_state_count);
+                int next_level_start_local = next_global_first - dev.state_base;
+                int level_count = h_levels[L].second;
+
+                hip_launch_forward_pass(
+                    dev.d_states, dev.local_state_count, level_start_local, level_count, next_level_start_local,
+                    dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
+                    (int)ranges[0].size(), (int)ranges[1].size(), use_fp16,
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked, dev.stream);
+
+                int sd_start = h_sd_levels[L].first;
+                int sd_count = h_sd_levels[L].second;
+                if (sd_count > 0 && dev.d_showdowns) {
+                    int sd_offset = sd_start - dev.sd_base;
+                    if (sd_offset < 0) sd_offset = 0;
+                    hip_launch_showdown_pass(
+                        dev.d_states, sd_count, dev.d_showdowns + sd_offset, dev.d_showdown_combs,
+                        (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                        (int)ranges[0].size(), (int)ranges[1].size(),
+                        win_payoff, lose_payoff, level_start_local, use_fp16, dev.stream);
+                }
+
+                hip_launch_terminal_pass(
+                    dev.d_states, dev.local_state_count, level_count, level_start_local,
+                    (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1,
+                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, use_fp16, dev.stream);
+
+                std::swap(current_reach, next_reach);
+            }
+            hipError_t endc = hipStreamEndCapture(dev.stream, &dev.graph_forward);
+            if (endc != hipSuccess) {
+                qWarning() << "M2b: hipStreamEndCapture(forward) failed on device" << dev.device_id << ":" << hipGetErrorString(endc) << "- falling back to M2a manual path.";
+                dev.graph_forward = nullptr;
+                destroy_partial();
+                return false;
+            }
+            hipError_t inst = hipGraphInstantiate(&dev.graph_forward_exec, dev.graph_forward, nullptr, nullptr, 0);
+            if (inst != hipSuccess) {
+                qWarning() << "M2b: hipGraphInstantiate(forward) failed on device" << dev.device_id << ":" << hipGetErrorString(inst) << "- falling back to M2a manual path.";
+                destroy_partial();
+                return false;
+            }
+            dev.graph_forward_created = true;
+            // After L swaps this points at the buffer holding the last owned
+            // level's reach rows, which the next device's forward graph needs.
+            dev.d_reach_boundary = current_reach;
+        }
+
+        // ---------- Backward graph (bottom-up over owned levels) ----------
+        {
+            void* current_util = dev.d_utilities_in;
+            void* next_util = dev.d_utilities_out;
+            hipError_t cap = hipStreamBeginCapture(dev.stream, hipStreamCaptureModeGlobal);
+            if (cap != hipSuccess) {
+                qWarning() << "M2b: hipStreamBeginCapture(backward) failed on device" << dev.device_id << ":" << hipGetErrorString(cap) << "- falling back to M2a manual path.";
+                destroy_partial();
+                return false;
+            }
+            for (int L = dev.level_end - 1; L >= dev.level_begin; --L) {
+                int level_start_local = h_levels[L].first - dev.state_base;
+                int next_global_first = (L + 1 < num_levels) ? h_levels[L + 1].first : (dev.state_base + dev.local_state_count);
+                int next_level_start_local = next_global_first - dev.state_base;
+                int level_count = h_levels[L].second;
+
+                hip_launch_backward_pass(
+                    dev.d_states, dev.local_state_count, level_start_local, level_count,
+                    dev.d_regrets, dev.d_cum_strategies,
+                    nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start_local,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, use_fp16, dev.d_locked,
+                    dev.stream);
+
+                std::swap(current_util, next_util);
+            }
+            hipError_t endc = hipStreamEndCapture(dev.stream, &dev.graph_backward);
+            if (endc != hipSuccess) {
+                qWarning() << "M2b: hipStreamEndCapture(backward) failed on device" << dev.device_id << ":" << hipGetErrorString(endc) << "- falling back to M2a manual path.";
+                dev.graph_backward = nullptr;
+                destroy_partial();
+                return false;
+            }
+            hipError_t inst = hipGraphInstantiate(&dev.graph_backward_exec, dev.graph_backward, nullptr, nullptr, 0);
+            if (inst != hipSuccess) {
+                qWarning() << "M2b: hipGraphInstantiate(backward) failed on device" << dev.device_id << ":" << hipGetErrorString(inst) << "- falling back to M2a manual path.";
+                destroy_partial();
+                return false;
+            }
+            dev.graph_backward_created = true;
+            // After swaps this points at the buffer holding the top owned
+            // level's utility rows, which the previous device needs.
+            dev.d_utilities_boundary = current_util;
+        }
+
+        qDebug().noquote() << "M2b: captured forward+backward graphs for device" << dev.device_id
+                           << "(levels" << dev.level_begin << ".." << dev.level_end - 1 << ")";
+    }
+    return true;
+}
+
 void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_probs) {
     // M2a: host-orchestrated synchronous multi-device level-range training.
     // No graph capture. Pinned-host staging for boundary exchange; no peer copies.
@@ -1221,6 +1373,13 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         this->player_number, this->pcm, this->rrm, this->deck, this->debug,
         this->color_iso_offset, this->split_round, this->num_threads, this->use_halffloats);
 
+    // M2b: capture one forward + one backward graph per device (best effort).
+    // On any failure we keep M2a host-orchestrated manual loops below.
+    bool use_graphs = captureMultiDeviceGraphs();
+    if (!use_graphs) {
+        qWarning() << "M2b: per-device graph capture unavailable; using M2a manual multi-device loops.";
+    }
+
     auto start_time = std::chrono::high_resolution_clock::now();
     auto last_checkpoint_time = start_time;
 
@@ -1270,6 +1429,22 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         for (int d = 0; d < active_device_count; ++d) {
             DeviceBuffers& dev = device_buffers[d];
             hip_initialize_device(dev.device_id);
+            if (use_graphs) {
+                // M2b: replay the captured forward graph for this device.
+                hipGraphLaunch(dev.graph_forward_exec, dev.stream);
+                if (d + 1 < active_device_count) {
+                    hip_sync_stream(dev.stream, dev.device_id);
+                    DeviceBuffers& nd = device_buffers[d + 1];
+                    int nlc = (int)h_levels[nd.level_begin].second;
+                    size_t bytes = (size_t)nlc * (size_t)total_node_data_size * precision_size;
+                    if (bytes > 0 && h_stage && nd.d_reach_probs_in && dev.d_reach_boundary) {
+                        hip_copy_to_host(h_stage, dev.d_reach_boundary, bytes, dev.device_id);
+                        hip_initialize_device(nd.device_id);
+                        hip_copy_to_device(nd.d_reach_probs_in, h_stage, bytes, nd.device_id);
+                    }
+                }
+                continue;
+            }
             void* current_reach = dev.d_reach_probs_in;
             void* next_reach = dev.d_reach_probs_out;
             for (int L = dev.level_begin; L < dev.level_end; ++L) {
@@ -1324,6 +1499,47 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         for (int d = active_device_count - 1; d >= 0; --d) {
             DeviceBuffers& dev = device_buffers[d];
             hip_initialize_device(dev.device_id);
+            if (use_graphs) {
+                // M2b: replay the captured backward graph for this device.
+                hipGraphLaunch(dev.graph_backward_exec, dev.stream);
+                if (d > 0) {
+                    hip_sync_stream(dev.stream, dev.device_id);
+                    DeviceBuffers& pd = device_buffers[d - 1];
+                    int nlc = (int)h_levels[dev.level_begin].second;
+                    size_t util_bytes = (size_t)nlc * (size_t)total_node_data_size * precision_size;
+                    if (util_bytes > 0 && h_stage && pd.d_utilities_in && dev.d_utilities_boundary) {
+                        hip_copy_to_host(h_stage, dev.d_utilities_boundary, util_bytes, dev.device_id);
+                        hip_initialize_device(pd.device_id);
+                        hip_copy_to_device(pd.d_utilities_in, h_stage, util_bytes, pd.device_id);
+                    }
+                    int level_first_state = h_levels[dev.level_begin].first;
+                    int global_first_leaf = -1;
+                    for (int s = level_first_state; s < level_first_state + nlc && s < (int)h_states.size(); ++s) {
+                        int nt = unpack_node_type(h_states[s].packed);
+                        if (nt == 1 || nt == 2) { global_first_leaf = h_states[s].child_start_idx; break; }
+                    }
+                    if (global_first_leaf >= 0) {
+                        int leaves_in_level = 0;
+                        for (int s = level_first_state; s < level_first_state + nlc && s < (int)h_states.size(); ++s) {
+                            int nt = unpack_node_type(h_states[s].packed);
+                            if (nt == 1 || nt == 2) leaves_in_level++;
+                        }
+                        if (leaves_in_level > 0) {
+                            int src_off = global_first_leaf - dev.leaf_base;
+                            int dst_off = global_first_leaf - pd.leaf_base;
+                            size_t lb = (size_t)leaves_in_level * (size_t)total_node_data_size * precision_size;
+                            if (src_off >= 0 && dst_off >= 0 && h_stage2 && pd.d_leaf_utilities) {
+                                const char* srcp = (const char*)dev.d_leaf_utilities + (size_t)src_off * (size_t)total_node_data_size * sizeof(float);
+                                hip_copy_to_host(h_stage2, srcp, lb, dev.device_id);
+                                hip_initialize_device(pd.device_id);
+                                char* dstp = (char*)pd.d_leaf_utilities + (size_t)dst_off * (size_t)total_node_data_size * sizeof(float);
+                                hip_copy_to_device(dstp, h_stage2, lb, pd.device_id);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             void* current_util = dev.d_utilities_in;
             void* next_util = dev.d_utilities_out;
             for (int L = dev.level_end - 1; L >= dev.level_begin; --L) {
