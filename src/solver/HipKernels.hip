@@ -4,6 +4,7 @@
 #include <hip/hip_fp16.h>
 #include <include/solver/GpuTypes.h>
 #include <include/solver/HipSymbols.h>
+#include <cstdio>
 #include <iostream>
 #include <cmath>
 
