@@ -125,6 +125,35 @@ extern "C" {
         hipMemset(ptr, value, size);
     }
 
+    // M2a: device-aware stream synchronisation + pinned host staging helpers.
+    void hip_sync_stream(hipStream_t stream, int device) {
+        hipError_t serr = hipSetDevice(device);
+        if (serr != hipSuccess) {
+            printf("hipSetDevice(%d) failed in hip_sync_stream! Error %d\n", device, (int)serr);
+            return;
+        }
+        hipError_t err = hipStreamSynchronize(stream);
+        if (err != hipSuccess) {
+            printf("hipStreamSynchronize on device %d failed! Error %d\n", device, (int)err);
+        }
+    }
+
+    void* hip_allocate_pinned_host(size_t size) {
+        if (size == 0) size = 1;
+        void* ptr = nullptr;
+        hipError_t err = hipHostMalloc(&ptr, size, hipHostMallocDefault);
+        if (err != hipSuccess) {
+            printf("hipHostMalloc(%zu) failed! Error %d\n", size, (int)err);
+            return nullptr;
+        }
+        return ptr;
+    }
+
+    void hip_free_pinned_host(void* ptr) {
+        if (!ptr) return;
+        hipHostFree(ptr);
+    }
+
 }
 
 
