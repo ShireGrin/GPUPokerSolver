@@ -63,7 +63,12 @@ linux {
         hipcc_compiler.output = $$OUT_PWD/${QMAKE_FILE_BASE}.o
         
         hipcc_compiler.depends = $$PWD/include/solver/HipSymbols.h $$PWD/include/solver/GpuTypes.h
-        hipcc_compiler.commands = /opt/rocm/bin/hipcc -c --offload-arch=native -O3 -isystem /opt/rocm/include -DUSE_GPU_HIP -D__HIP_PLATFORM_AMD__ -I$$PWD -I$$PWD/include ${QMAKE_FILE_IN} -o ${QMAKE_FILE_OUT}
+        # --offload-arch=native fails in containers without a visible GPU
+        # (offload-arch cannot probe the device); allow CI to override the
+        # target arch, defaulting to gfx90a when the env var is unset.
+        HIP_OFFLOAD_ARCH = $$(GPU_HIP_OFFLOAD_ARCH)
+        isEmpty(HIP_OFFLOAD_ARCH): HIP_OFFLOAD_ARCH = gfx90a
+        hipcc_compiler.commands = /opt/rocm/bin/hipcc -c --offload-arch=$${HIP_OFFLOAD_ARCH} -O3 -isystem /opt/rocm/include -DUSE_GPU_HIP -D__HIP_PLATFORM_AMD__ -I$$PWD -I$$PWD/include ${QMAKE_FILE_IN} -o ${QMAKE_FILE_OUT}
         QMAKE_EXTRA_COMPILERS += hipcc_compiler
         
         # Host ROCm SDK mount: make hip/hip_runtime_api.h and libamdhip64

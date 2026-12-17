@@ -84,7 +84,10 @@ inline std::vector<uint8_t> gpuHostFloatsToStorage(const float* src, size_t coun
     if (fmt == GPU_STORAGE_FP16) {
         uint16_t* dst = reinterpret_cast<uint16_t*>(out.data());
         for (size_t i = 0; i < count; ++i) {
-            dst[i] = half_float::half(src[i]).data_;
+            // half_float::half keeps its IEEE bits private; copy the 2-byte
+            // object representation instead of touching the private member.
+            half_float::half h(src[i]);
+            std::memcpy(&dst[i], reinterpret_cast<const unsigned char*>(&h), sizeof(uint16_t));
         }
     } else {
         float* dst = reinterpret_cast<float*>(out.data());
@@ -109,7 +112,7 @@ inline std::vector<float> gpuStorageToHostFloats(const uint8_t* src, size_t coun
         const uint16_t* s = reinterpret_cast<const uint16_t*>(src);
         for (size_t i = 0; i < count; ++i) {
             half_float::half h;
-            h.data_ = s[i];
+            std::memcpy(&h, reinterpret_cast<const unsigned char*>(&s[i]), sizeof(uint16_t));
             out[i] = static_cast<float>(h);
         }
     } else {
