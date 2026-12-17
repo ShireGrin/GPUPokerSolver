@@ -1089,9 +1089,6 @@ void HipPCfrSolver::train() {
         hip_copy_to_device(dev.d_reach_probs_in, root_storage.data(), root_storage.size(), device_id);
         hip_copy_to_device(dev.d_root_reach_probs, root_storage.data(), root_storage.size(), device_id);
     }
-    std::vector<float> check_reach = gpuStorageToHostFloats(
-        reinterpret_cast<const uint8_t*>(dev.d_reach_probs_in), 0, precision_.reach);
-    (void)check_reach;
 
     int max_level_size = 0;
     for (const auto& pair : h_levels) {
@@ -1852,14 +1849,14 @@ void HipPCfrSolver::printExpectedVramUsage() {
     }
     
     // reach_probs_in and reach_probs_out
-    size_t root_reach_probs_bytes = (size_t)total_node_data_size * sizeof(float);
-    size_t reach_probs_bytes = (size_t)max_level_size * total_node_data_size * sizeof(float) * 2 + root_reach_probs_bytes; // in, out, root
+    size_t root_reach_probs_bytes = gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
+    size_t reach_probs_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size) * 2 + root_reach_probs_bytes; // in, out, root
     
     // utilities_in and utilities_out
-    size_t utilities_bytes = (size_t)max_level_size * total_node_data_size * sizeof(float) * 2;
+    size_t utilities_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size) * 2;
     
     // leaf utilities
-    size_t leaf_utilities_bytes = (size_t)total_leaf_nodes * total_node_data_size * sizeof(float);
+    size_t leaf_utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
     utilities_bytes += leaf_utilities_bytes;
 
     size_t showdowns_bytes = h_showdowns.size() * sizeof(ShowdownPrecalc);
@@ -1877,7 +1874,7 @@ void HipPCfrSolver::printExpectedVramUsage() {
     qDebug().noquote() << "==================================================";
     qDebug().noquote() << "          VRAM OCCUPATION PREDICTION             ";
     qDebug().noquote() << "==================================================";
-    qDebug().noquote() << "Precision Mode:          " << (precision_.trainable_regrets == GpuStorageFormat::FP16 ? "FP16 (2 Bytes)" : "FP32 (4 Bytes)");
+    qDebug().noquote() << "Precision Mode:          " << (precision_.trainable_regrets == GPU_STORAGE_FP16 ? "FP16 (2 Bytes)" : "FP32 (4 Bytes)");
     qDebug().noquote() << "Total Game States:       " << h_states.size();
     qDebug().noquote() << "Total Trainable Slots:   " << total_trainable_size;
     qDebug().noquote() << "Private Hand Combos:     " << total_node_data_size << " (Ranges OOP + IP)";
@@ -1929,13 +1926,13 @@ void HipPCfrSolver::printExpectedVramUsage() {
             const DeviceBuffers& dev = device_buffers[d];
             size_t local_train_bytes = (size_t)std::max(1, dev.local_trainable_size) * precision_size;
             size_t local_locked_bytes = (size_t)std::max(1, (dev.local_trainable_size + 7) / 8);
-            size_t reach_bytes = (size_t)std::max(1, dev.local_max_level_size) * total_node_data_size * sizeof(float);
-            size_t util_bytes = (size_t)std::max(1, dev.local_max_level_size) * total_node_data_size * sizeof(float);
-            size_t leaf_bytes = (size_t)std::max(1, dev.local_leaf_count) * total_node_data_size * sizeof(float);
+            size_t reach_bytes = gpuBufferBytes(precision_.reach, (size_t)std::max(1, dev.local_max_level_size) * (size_t)total_node_data_size);
+            size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)std::max(1, dev.local_max_level_size) * (size_t)total_node_data_size);
+            size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, dev.local_leaf_count) * (size_t)total_node_data_size);
             size_t slice_bytes = (size_t)std::max(1, dev.local_state_count) * sizeof(GpuState)
                 + 2 * local_train_bytes + local_locked_bytes
                 + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
-                + (d == 0 ? (size_t)total_node_data_size * sizeof(float) : 0)
+                + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
                 + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
                 + h_showdown_combs.size() * sizeof(GpuShowdownComb)
                 + (ranges[0].size() + ranges[1].size()) * sizeof(GpuRangeCard)
