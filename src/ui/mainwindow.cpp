@@ -172,6 +172,8 @@ MainWindow::MainWindow(QWidget *parent) :
     }
 #endif
 
+    // Layout note: gpuStatusLabel lives in the status bar; gpuModeRow lives in
+    // groupBox_7's Solver Options layout (never in the central root layout).
     // M3: code-only read-only GPU status label (no .ui edit, no new controls).
 #ifdef USE_GPU_HIP
     {
@@ -203,11 +205,8 @@ MainWindow::MainWindow(QWidget *parent) :
             gpuStatusLabel->setToolTip(tr("GPUPOKER_MULTI_GPU: unset/0 = single GPU, 1/all/N = request multi-GPU."));
         }
         gpuStatusLabel->setVisible(true);
-        if (this->centralWidget() && this->centralWidget()->layout()) {
-            this->centralWidget()->layout()->addWidget(gpuStatusLabel);
-        } else {
-            this->statusBar()->addPermanentWidget(gpuStatusLabel);
-        }
+        // Place in status bar so it consumes no central-layout width.
+        this->statusBar()->addPermanentWidget(gpuStatusLabel);
 
         // M3b: code-only GPU launch mode selector row.
         {
@@ -245,10 +244,9 @@ MainWindow::MainWindow(QWidget *parent) :
                     this->gpuMultiDeviceCountSpinBox->setVisible(mode == GpuLaunchMode::MultiCount);
             });
             gpuModeRow->setVisible(false);
-            if (this->centralWidget() && this->centralWidget()->layout()) {
-                this->centralWidget()->layout()->addWidget(gpuModeRow);
-            } else {
-                this->statusBar()->addPermanentWidget(gpuModeRow);
+            // Place inside the existing Solver Options group box layout.
+            if (this->ui->groupBox_7 && this->ui->groupBox_7->layout()) {
+                this->ui->groupBox_7->layout()->addWidget(gpuModeRow);
             }
         }
 

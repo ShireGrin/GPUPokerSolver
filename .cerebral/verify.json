@@ -18,7 +18,7 @@
       "name": "cpp-build",
       "paths": ["src/", "include/", "GPUPokerSolver.pro", "ci/"],
       "cwd": ".",
-      "commands": [["bash", "-c", "BUILD_DIR=/tmp/gps-verify-build JOBS=${JOBS:-4} bash ci/build.sh"]]
+      "commands": [["bash", "-c", "JOBS=${JOBS:-4} bash ci/build.sh"]]
     }
   ],
   "language": "cpp",
