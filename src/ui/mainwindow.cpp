@@ -172,6 +172,8 @@ MainWindow::MainWindow(QWidget *parent) :
     }
 #endif
 
+    // Layout note: gpuStatusLabel lives in the status bar; gpuModeRow lives in
+    // groupBox_7's Solver Options layout (never in the central root layout).
     // M3: code-only read-only GPU status label (no .ui edit, no new controls).
 #ifdef USE_GPU_HIP
     {
