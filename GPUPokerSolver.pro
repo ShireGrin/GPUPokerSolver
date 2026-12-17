@@ -63,11 +63,11 @@ linux {
         hipcc_compiler.output = $$OUT_PWD/${QMAKE_FILE_BASE}.o
         
         hipcc_compiler.depends = $$PWD/include/solver/HipSymbols.h $$PWD/include/solver/GpuTypes.h
-        # --offload-arch=native fails in containers without a visible GPU
-        # (offload-arch cannot probe the device); allow CI to override the
-        # target arch, defaulting to gfx90a when the env var is unset.
+        # --offload-arch=native probes the visible host GPU and is the default.
+        # GPU_HIP_OFFLOAD_ARCH is an explicit override for GPU-less CI
+        # containers where native probing is impossible.
         HIP_OFFLOAD_ARCH = $$(GPU_HIP_OFFLOAD_ARCH)
-        isEmpty(HIP_OFFLOAD_ARCH): HIP_OFFLOAD_ARCH = gfx90a
+        isEmpty(HIP_OFFLOAD_ARCH): HIP_OFFLOAD_ARCH = native
         hipcc_compiler.commands = /opt/rocm/bin/hipcc -c --offload-arch=$${HIP_OFFLOAD_ARCH} -O3 -isystem /opt/rocm/include -DUSE_GPU_HIP -D__HIP_PLATFORM_AMD__ -I$$PWD -I$$PWD/include ${QMAKE_FILE_IN} -o ${QMAKE_FILE_OUT}
         QMAKE_EXTRA_COMPILERS += hipcc_compiler
         
