@@ -66,6 +66,10 @@ linux {
         hipcc_compiler.commands = /opt/rocm/bin/hipcc -c --offload-arch=native -O3 -isystem /opt/rocm/include -DUSE_GPU_HIP -D__HIP_PLATFORM_AMD__ -I$$PWD -I$$PWD/include ${QMAKE_FILE_IN} -o ${QMAKE_FILE_OUT}
         QMAKE_EXTRA_COMPILERS += hipcc_compiler
         
+        # Host ROCm SDK mount: make hip/hip_runtime_api.h and libamdhip64
+        # visible to the g++ host compiles that include HipPCfrSolver.h.
+        INCLUDEPATH += /opt/rocm/include
+
         # Link with AMD HIP runtime library
         LIBS += -L/opt/rocm/lib -lamdhip64
         
