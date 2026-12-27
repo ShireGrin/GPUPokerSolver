@@ -138,6 +138,59 @@ def check_asymmetric_bets(base_url):
     print("[test_server] asymmetric bet sizes OK")
 
 
+def check_tree_structure(base_url, expected_board):
+    """GET /tree/structure must return a compact recursive tree rooted at ROOT."""
+    status, body = http_json(base_url + "/tree/structure")
+    assert_eq(status, 200, "/tree/structure HTTP status")
+    assert_eq(body.get("board"), expected_board, "/tree/structure board")
+    root = body.get("root")
+    assert isinstance(root, dict), f"/tree/structure missing root object: {body!r}"
+    assert_eq(root.get("node_id"), "ROOT", "/tree/structure root node_id")
+    assert_eq(root.get("type"), "action", "/tree/structure root type")
+
+    seen = 0
+    visited_nodes = []
+
+    def walk(node):
+        nonlocal seen
+        seen += 1
+        assert seen < 100000, "tree walk exploded"
+        assert isinstance(node, dict), f"node is not an object: {node!r}"
+        node_type = node.get("type")
+        assert node_type in ("action", "chance", "showdown", "terminal"), (
+            f"unexpected node type: {node_type!r} in {node!r}"
+        )
+        assert "node_id" in node, f"node missing node_id: {node!r}"
+        assert "round" in node, f"node missing round: {node!r}"
+        assert "pot" in node, f"node missing pot: {node!r}"
+        if node_type == "action":
+            assert "player" in node, f"action node missing player: {node!r}"
+            actions = node.get("actions")
+            assert isinstance(actions, list) and actions, (
+                f"action node missing actions: {node!r}"
+            )
+            for act in actions:
+                assert "action" in act and "amount" in act, f"bad action entry: {act!r}"
+                child = act.get("child")
+                if child is not None:
+                    walk(child)
+            visited_nodes.append(node)
+        elif node_type == "chance":
+            child = node.get("child")
+            assert child is not None, f"chance node missing child: {node!r}"
+            walk(child)
+        # showdown/terminal are leaves
+
+    walk(root)
+    root_actions = root.get("actions", [])
+    names = [str(a.get("action", "")).upper() for a in root_actions]
+    assert any("CHECK" in n or "FOLD" in n for n in names), (
+        f"root actions look wrong: {root_actions!r}"
+    )
+    print(f"[test_server] /tree/structure ok: {seen} nodes, root actions={names!r}")
+    return root
+
+
 def run_smoke(binary, port, engine, iterations, timeout_s):
     base_url = f"http://127.0.0.1:{port}"
     cmd = [
@@ -151,15 +204,28 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
         "holdem",
     ]
     print(f"[test_server] starting: {' '.join(cmd)}")
+    # The HIP backend links against libamdhip64, which is not on the default
+    # loader path. Prepend the common ROCm lib dirs so the smoke test can run
+    # the HIP-linked binary in GPU-less/CI containers.
+    env = os.environ.copy()
+    rocm_lib_dirs = ["/opt/rocm/lib", "/opt/rocm/core-7.13/lib"]
+    existing = [d for d in rocm_lib_dirs if os.path.isdir(d)]
+    if existing:
+        env["LD_LIBRARY_PATH"] = ":".join(existing + [env.get("LD_LIBRARY_PATH", "")])
     # Capture server output to a temp file rather than a 64 KiB PIPE so verbose
     # GPU/solver logging can never block the server on anon_pipe_write.
-    log_file = tempfile.TemporaryFile(mode="w+")
-    proc = subprocess.Popen(
-        cmd,
-        stdout=log_file,
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
+    with tempfile.TemporaryFile(mode="w+") as log_file:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
+        _run_smoke_checks(base_url, proc, log_file, engine, iterations, timeout_s)
+
+
+def _run_smoke_checks(base_url, proc, log_file, engine, iterations, timeout_s):
     try:
         health = wait_for_health(base_url, proc)
         print(f"[test_server] /health ok: {health!r}")
@@ -177,6 +243,18 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
         assert_eq(status, 200, "/tree/build HTTP status")
         assert_eq(body.get("status"), "ok", "/tree/build status")
         print(f"[test_server] /tree/build ok: {body!r}")
+
+        # /health must expose board + round once a tree exists.
+        status, health_body = http_json(base_url + "/health")
+        assert_eq(status, 200, "/health after build HTTP status")
+        assert "board" in health_body, "/health missing board after /tree/build"
+        assert_eq(health_body.get("board"), TINY_BOARD, "/health board")
+        assert health_body.get("round") == 3, (
+            f"/health round expected 3, got {health_body.get('round')!r}"
+        )
+
+        # /tree/structure must return the compact recursive tree.
+        check_tree_structure(base_url, TINY_BOARD)
 
         estimate_payload = {"engine": engine}
         status, body = http_json(base_url + "/tree/estimate", "POST", estimate_payload)

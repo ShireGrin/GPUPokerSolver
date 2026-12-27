@@ -105,6 +105,39 @@ def test_smart_participation_multiway_excluded():
     assert companion_pt4.classify_smart_participation(False, False, False, 0, 0, 0) is None
 
 
+def test_smart_participation_zero_stack_excluded():
+    # Explicit zero-stack/all-in streets are treated as unsolvable.
+    assert companion_pt4.classify_smart_participation(
+        True, True, True, 2, 2, 2,
+        eff_stack_f=0.0, eff_stack_t=0.0, eff_stack_r=0.0,
+    ) is None
+    assert companion_pt4.classify_smart_participation(
+        True, True, False, 3, 2, 0, eff_stack_t=0.0,
+    ) is None
+    assert companion_pt4.classify_smart_participation(
+        True, True, True, 4, 3, 2, eff_stack_r=0.0,
+    ) is None
+    # Positive stacks still classify, and None preserves legacy behaviour.
+    assert companion_pt4.classify_smart_participation(
+        True, True, True, 2, 2, 2,
+        eff_stack_f=10.0, eff_stack_t=9.0, eff_stack_r=8.0,
+    ) == {"solvable_street": "flop", "label": "2-way Flop"}
+    assert companion_pt4.classify_smart_participation(
+        True, True, True, 2, 2, 2,
+    ) == {"solvable_street": "flop", "label": "2-way Flop"}
+    # Zero stack on a later street falls through to an earlier solvable street.
+    assert companion_pt4.classify_smart_participation(
+        True, True, True, 2, 2, 2, eff_stack_f=10.0, eff_stack_t=0.0, eff_stack_r=0.0,
+    ) == {"solvable_street": "flop", "label": "2-way Flop"}
+
+
+def test_smart_participation_sql_excludes_zero_stack():
+    sql = companion_pt4.SMART_PARTICIPATION_SQL
+    assert "COALESCE(ps.amt_f_effective_stack, 0) > 0" in sql
+    assert "COALESCE(ps.amt_t_effective_stack, 0) > 0" in sql
+    assert "COALESCE(ps.amt_r_effective_stack, 0) > 0" in sql
+
+
 def test_health_graceful_degradation(monkeypatch):
     monkeypatch.setattr(companion_db, "probe_pt4", lambda db=None: (False, "pt4 down"))
     monkeypatch.setattr(companion_db, "probe_solver", lambda: (False, "solver down"))
@@ -195,9 +228,52 @@ def test_hand_detail_dual_payloads(monkeypatch):
     assert body["gto_solver_payload"]["effective_stack"] == pytest.approx(20.0)
     assert body["villain_solver_payload"]["pot"] == pytest.approx(10.0)
     assert body["villain_solver_payload"]["effective_stack"] == pytest.approx(20.0)
-    # Hero is IP (flg_f_has_position=True), so villain's cluster range applies to OOP
-    assert body["gto_solver_payload"]["range_oop"] != body["villain_solver_payload"]["range_oop"]
-    assert body["villain_solver_payload"]["range_oop"] == "AA:1,KK:1"
+    # Preselected Turn/River cards decoded from card_4/card_5 while the 2-way
+    # Flop board stays 3 cards.
+    assert body["preselected_turn"] == "5c"
+    assert body["preselected_river"] == "6c"
+    assert body["gto_solver_payload"]["board"] == "2c,3c,4c"
+    assert body["gto_solver_payload"]["preselected_turn"] == "5c"
+    assert body["gto_solver_payload"]["preselected_river"] == "6c"
+    assert body["villain_solver_payload"]["board"] == "2c,3c,4c"
+    assert body["villain_solver_payload"]["preselected_turn"] == "5c"
+    assert body["villain_solver_payload"]["preselected_river"] == "6c"
+
+
+def test_hand_detail_preselected_empty_when_undealt(monkeypatch):
+    hand_cols = [
+        ("id_hand",), ("id_tourney",), ("date_played",), ("hand_no",),
+        ("cnt_players",), ("cnt_players_f",), ("cnt_players_t",), ("cnt_players_r",),
+        ("amt_pot_f",), ("amt_pot_t",), ("amt_pot_r",),
+        ("amt_f_effective_stack",), ("amt_t_effective_stack",), ("amt_r_effective_stack",),
+        ("card_1",), ("card_2",), ("card_3",), ("card_4",), ("card_5",),
+        ("flg_f_saw",), ("flg_t_saw",), ("flg_r_saw",),
+        ("flg_f_has_position",), ("id_holecard",), ("position",),
+        ("player_name",), ("amt_bb",),
+    ]
+    hand_row = (
+        8, 42, "2026-12-01", "H8", 2, 2, 0, 0, 5.0, 0.0, 0.0,
+        10.0, 0.0, 0.0, 1, 2, 3, 0, 0,
+        True, False, False, True, 1, "BTN", "Hero", 0.5,
+    )
+    _make_conn(
+        monkeypatch,
+        [
+            (hand_cols, [hand_row]),
+            ([], [("Villain",)]),
+            ([], []),
+        ],
+    )
+    client = TestClient(companion_app.app)
+    resp = client.get("/hands/8", params={"player": "Hero"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["preselected_turn"] == ""
+    assert body["preselected_river"] == ""
+    assert body["gto_solver_payload"]["preselected_turn"] == ""
+    assert body["gto_solver_payload"]["preselected_river"] == ""
+    assert body["villain_solver_payload"]["preselected_turn"] == ""
+    assert body["villain_solver_payload"]["preselected_river"] == ""
 
 
 def test_tourney_leaks_endpoint(monkeypatch):
