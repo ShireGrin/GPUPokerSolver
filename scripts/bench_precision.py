@@ -1,6 +1,6 @@
 """Headless precision benchmark & regression harness for the HIP CFR solver.
 
-Drives the built ``build/TexasSolverGui -c`` binary with a small deterministic
+Drives the built ``build/GPUPokerSolver -c`` binary with a small deterministic
 Hold'em spot across every precision preset (fp32 / bf16 / fp16 / mixed_fp8 /
 fp8) plus a large-pot BF16-vs-FP32 sanity spot, then asserts:
 
@@ -84,7 +84,12 @@ VRAM_RE = re.compile(r"ESTIMATED TOTAL DEMAND:\s+([0-9.]+)\s+MB")
 
 
 def find_binary(repo_root):
+    """Locate the built solver binary (``GPUPokerSolver`` first, then legacy
+    ``TexasSolverGui`` names as secondary fallbacks)."""
     candidates = [
+        os.path.join(repo_root, "build", "GPUPokerSolver"),
+        os.path.join(repo_root, "build-ci", "GPUPokerSolver"),
+        os.path.join(repo_root, "GPUPokerSolver"),
         os.path.join(repo_root, "build", "TexasSolverGui"),
         os.path.join(repo_root, "build-ci", "TexasSolverGui"),
         os.path.join(repo_root, "TexasSolverGui"),
@@ -92,8 +97,7 @@ def find_binary(repo_root):
     for c in candidates:
         if os.path.isfile(c) and os.access(c, os.X_OK):
             return c
-    which = shutil.which("TexasSolverGui")
-    return which
+    return shutil.which("GPUPokerSolver") or shutil.which("TexasSolverGui")
 
 
 def detect_gpu():
@@ -171,7 +175,7 @@ def main():
     ap.add_argument("--bigpot-iterations", type=int, default=30)
     ap.add_argument("--exploit-tolerance-pct", type=float, default=200.0,
                     help="max allowed exploitability delta vs FP32, percent of FP32 value (or absolute when FP32~0)")
-    ap.add_argument("--binary", default=None, help="path to TexasSolverGui binary")
+    ap.add_argument("--binary", default=None, help="path to GPUPokerSolver binary")
     args = ap.parse_args()
 
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -190,7 +194,7 @@ def main():
 
     binary = args.binary or find_binary(repo_root)
     if not binary:
-        sys.stderr.write("bench_precision: no built TexasSolverGui binary found; skipping.\n")
+        sys.stderr.write("bench_precision: no built GPUPokerSolver binary found; skipping.\n")
         metrics["bench_precision_available"] = 0.0
         return emit(True)
 
