@@ -23,6 +23,37 @@ void handleServerSignal(int) {
         g_active_server->requestStop();
     }
 }
+
+void serverMessageOutput(QtMsgType type, const QMessageLogContext& context, const QString& msg) {
+    QByteArray localMsg = msg.toLocal8Bit();
+    const char* level = "info";
+    switch (type) {
+    case QtDebugMsg:
+        level = "debug";
+        fprintf(stderr, "Debug: %s (%s:%u, %s)\n", localMsg.constData(), context.file, context.line, context.function);
+        break;
+    case QtInfoMsg:
+        level = "info";
+        fprintf(stderr, "Info: %s (%s:%u, %s)\n", localMsg.constData(), context.file, context.line, context.function);
+        break;
+    case QtWarningMsg:
+        level = "warning";
+        fprintf(stderr, "Warning: %s (%s:%u, %s)\n", localMsg.constData(), context.file, context.line, context.function);
+        break;
+    case QtCriticalMsg:
+        level = "critical";
+        fprintf(stderr, "Critical: %s (%s:%u, %s)\n", localMsg.constData(), context.file, context.line, context.function);
+        break;
+    case QtFatalMsg:
+        level = "fatal";
+        fprintf(stderr, "Fatal: %s (%s:%u, %s)\n", localMsg.constData(), context.file, context.line, context.function);
+        break;
+    }
+    SolverHttpServer::appendLogLine(level, localMsg.constData());
+    if (type == QtFatalMsg) {
+        abort();
+    }
+}
 }
 
 
@@ -108,6 +139,7 @@ int main(int argc, char *argv[])
     }
 
     if(server_mode) {
+        qInstallMessageHandler(serverMessageOutput);
         QCoreApplication app(argc, argv);
         SolverHttpServer server(bind_host, port, mode, resource_dir);
         g_active_server = &server;
