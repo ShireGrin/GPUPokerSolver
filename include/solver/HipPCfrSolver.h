@@ -68,6 +68,19 @@ class HipPCfrSolver : public PCfrSolver {
         };
         GpuVramEstimate estimateGpuVram() const;
 
+        // Fast O(abstract_tree_nodes) estimate directly from a built GameTree,
+        // before any solver exists. Mirrors printExpectedVramUsage()'s buffer
+        // accounting and, when active_device_count > 1, partitions BFS levels
+        // exactly like selectActiveDevices()/computeLevelPartition().
+        static GpuVramEstimate estimateGpuVramForTree(
+            const std::shared_ptr<GameTree>& tree,
+            int range0_size,
+            int range1_size,
+            int deck_size,
+            int initial_board_size,
+            const GpuPrecisionConfig& precision,
+            int active_device_count);
+
     private:
         void buildGpuStates();
         void logDetectedGpuDevices();
