@@ -1,0 +1,94 @@
+<section class="tourneys-view" aria-label="Tourneys">
+  <header class="tourneys-header">
+    <div class="tourneys-header__title">
+      <h1>Tourneys</h1>
+      <p>Review PT4 low-stakes SnG/MTT hands with Smart Participation, villain clusters, and GTO EV loss.</p>
+    </div>
+    <div class="tourneys-header__pills" data-connection-pills aria-live="polite">
+      <span class="conn-pill" data-conn="api"><span class="conn-pill__dot"></span><span data-conn-label>Companion API: checking</span></span>
+      <span class="conn-pill" data-conn="pt4"><span class="conn-pill__dot"></span><span data-conn-label>PT4 DB: checking</span></span>
+      <span class="conn-pill" data-conn="solver"><span class="conn-pill__dot"></span><span data-conn-label>Solver DB: checking</span></span>
+    </div>
+  </header>
+
+  <div class="tourneys-toolbar">
+    <label class="tourneys-field">
+      <span class="tourneys-field__label">Player filter</span>
+      <select class="tourneys-input" data-player-select>
+        <option value="">All players</option>
+      </select>
+    </label>
+
+    <div class="tourneys-field">
+      <span class="tourneys-field__label">Smart Participation</span>
+      <div class="segmented" role="group" aria-label="Smart Participation filter" data-participation-group>
+        <button type="button" class="segmented__btn is-active" data-mode="smart" aria-pressed="true">Smart HU</button>
+        <button type="button" class="segmented__btn" data-mode="flop_hu" aria-pressed="false">2-way Flop</button>
+        <button type="button" class="segmented__btn" data-mode="all" aria-pressed="false">All</button>
+      </div>
+    </div>
+
+    <button type="button" class="btn btn--primary tourneys-refresh" data-refresh>
+      <span class="tourneys-refresh__icon" aria-hidden="true">↻</span>
+      Refresh
+    </button>
+  </div>
+
+  <div class="tourneys-error" data-error role="alert" hidden></div>
+
+  <div class="tourneys-split">
+    <aside class="tourneys-master" aria-label="Tournaments">
+      <div class="tourneys-pane-head">
+        <h2>Tournaments</h2>
+        <span class="tourneys-count" data-tourney-count>0</span>
+      </div>
+      <div class="tourneys-list" data-tourney-list role="listbox" aria-label="Tournaments list">
+        <div class="tourneys-empty">Loading tournaments…</div>
+      </div>
+    </aside>
+
+    <section class="tourneys-detail" aria-label="Hands">
+      <div class="tourneys-pane-head">
+        <h2 data-hands-title>Hands</h2>
+        <span class="tourneys-count" data-hand-count>0</span>
+      </div>
+      <div class="tourneys-table-wrap">
+        <table class="hands-table">
+          <thead>
+            <tr>
+              <th>Board</th>
+              <th>Hero</th>
+              <th>Street</th>
+              <th>Pot</th>
+              <th>Stack</th>
+              <th>Villain</th>
+              <th>EV loss</th>
+            </tr>
+          </thead>
+          <tbody data-hands-body>
+            <tr><td colspan="7" class="tourneys-empty-cell">Select a tournament to list hands.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <div class="hand-detail-backdrop" data-hand-backdrop hidden></div>
+  <aside class="hand-detail" data-hand-detail role="dialog" aria-modal="true" aria-label="Hand detail" hidden>
+    <div class="hand-detail__grabber" aria-hidden="true"></div>
+    <div class="hand-detail__header">
+      <div>
+        <h3 class="hand-detail__title" data-detail-title>Hand detail</h3>
+        <div class="hand-detail__subtitle" data-detail-subtitle></div>
+      </div>
+      <button type="button" class="hand-detail__close" data-close-detail aria-label="Close hand detail">×</button>
+    </div>
+    <div class="hand-detail__body" data-detail-body>
+      <div class="tourneys-empty">Select a hand to inspect details.</div>
+    </div>
+    <div class="hand-detail__actions" data-detail-actions hidden>
+      <button type="button" class="btn btn--primary" data-load-spot="gto" disabled>Load into Solver (vs GTO)</button>
+      <button type="button" class="btn btn--secondary" data-load-spot="villain" disabled>Load into Solver (vs Villain)</button>
+    </div>
+  </aside>
+</section>
