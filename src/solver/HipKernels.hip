@@ -879,13 +879,10 @@ extern "C" {
         dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
 
-        GpuStorageFormat t[5] = {regrets_fmt, cum_fmt, reach_fmt, cum_fmt, cum_fmt};
-        if (!hip_tuple_is_supported(t, 5)) {
-            char msg[256];
-            hip_describe_unsupported_formats("hip_launch_forward_pass", regrets_fmt, cum_fmt, reach_fmt, cum_fmt, cum_fmt, msg, sizeof(msg));
-            fprintf(stderr, "%s\n", msg);
-            return;
-        }
+        // NOTE: no fabricated 5-tuple pre-check here. Forward only stores
+        // (regrets, cum, reach); the explicit ladder below validates the exact
+        // 3-tuple for every supported preset (incl. mixed_fp8 = BF16/FP8/FP8)
+        // and logs a diagnostic in its else branch for unsupported tuples.
 
 #define FWD_LAUNCH(R, C, X) \
     hipLaunchKernelGGL((forward_pass_kernel<R, C, X>), blocks, threads, 0, stream, \
