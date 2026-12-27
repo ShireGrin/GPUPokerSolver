@@ -634,7 +634,11 @@ function formatWeight(weight: number): string {
 }
 
 function cardIntFor(rank: RankChar, suit: number): number {
-  return cardToInt(rank, String(suit));
+  const suitChar = (['c', 'd', 'h', 's'] as const)[suit];
+  if (suitChar === undefined) {
+    throw new RangeError(`Invalid suit index: ${suit}`);
+  }
+  return cardToInt(rank, suitChar);
 }
 
 function makeCombo(handClass: string, card1: number, card2: number): Combo {
