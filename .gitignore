@@ -19,3 +19,6 @@ gitlog.txt
 .env
 
 docker-compose.override.yml
+
+web/node_modules/
+web/dist/
