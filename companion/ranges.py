@@ -9,26 +9,31 @@ logger = logging.getLogger(__name__)
 
 RANKS = "23456789TJQKA"
 
-# Compact, solver-friendly baseline ranges (percent-weighted string format).
+# Realistic tournament SRP baseline ranges (~40% BB defend vs ~45% BTN open)
+# instead of 100% any-two-cards (1326 combos), keeping flop trees compact and fast.
 BASELINE_OOP_RANGE = (
+    "AA:0.35,KK:0.35,QQ:0.5,JJ:0.75,TT:1,99:1,88:1,77:1,66:1,55:1,44:1,33:1,22:1,"
+    "AKs:0.4,AQs:0.5,AJs:0.75,ATs:1,A9s:1,A8s:1,A7s:1,A6s:1,A5s:1,A4s:1,A3s:1,A2s:1,"
+    "KQs:0.75,KJs:1,KTs:1,K9s:1,K8s:1,K7s:1,K6s:1,K5s:1,K4s:1,K3s:1,K2s:1,"
+    "QJs:1,QTs:1,Q9s:1,Q8s:1,Q7s:1,Q6s:1,Q5s:1,Q4s:0.5,"
+    "JTs:1,J9s:1,J8s:1,J7s:1,J6s:0.5,"
+    "T9s:1,T8s:1,T7s:1,98s:1,97s:1,87s:1,86s:1,76s:1,75s:1,65s:1,54s:1,"
+    "AKo:0.4,AQo:0.75,AJo:1,ATo:1,A9o:1,A8o:1,A7o:1,A6o:0.5,A5o:0.75,"
+    "KQo:1,KJo:1,KTo:1,K9o:1,K8o:0.5,"
+    "QJo:1,QTo:1,Q9o:0.75,JTo:1,J9o:0.75,T9o:0.75"
+)
+
+BASELINE_IP_RANGE = (
     "AA:1,KK:1,QQ:1,JJ:1,TT:1,99:1,88:1,77:1,66:1,55:1,44:1,33:1,22:1,"
     "AKs:1,AQs:1,AJs:1,ATs:1,A9s:1,A8s:1,A7s:1,A6s:1,A5s:1,A4s:1,A3s:1,A2s:1,"
     "KQs:1,KJs:1,KTs:1,K9s:1,K8s:1,K7s:1,K6s:1,K5s:1,K4s:1,K3s:1,K2s:1,"
-    "QJs:1,QTs:1,Q9s:1,Q8s:1,Q7s:1,Q6s:1,Q5s:1,Q4s:1,Q3s:1,Q2s:1,"
-    "JTs:1,J9s:1,J8s:1,J7s:1,J6s:1,J5s:1,J4s:1,J3s:1,J2s:1,"
-    "T9s:1,T8s:1,T7s:1,T6s:1,T5s:1,T4s:1,T3s:1,T2s:1,"
-    "98s:1,97s:1,96s:1,95s:1,94s:1,93s:1,92s:1,87s:1,86s:1,85s:1,84s:1,83s:1,82s:1,"
-    "76s:1,75s:1,74s:1,73s:1,72s:1,65s:1,64s:1,63s:1,62s:1,54s:1,53s:1,52s:1,43s:1,42s:1,32s:1,"
+    "QJs:1,QTs:1,Q9s:1,Q8s:1,Q7s:1,Q6s:1,Q5s:1,"
+    "JTs:1,J9s:1,J8s:1,J7s:1,"
+    "T9s:1,T8s:1,T7s:1,98s:1,97s:1,87s:1,86s:1,76s:1,65s:1,54s:1,"
     "AKo:1,AQo:1,AJo:1,ATo:1,A9o:1,A8o:1,A7o:1,A6o:1,A5o:1,A4o:1,A3o:1,A2o:1,"
-    "KQo:1,KJo:1,KTo:1,K9o:1,K8o:1,K7o:1,K6o:1,K5o:1,K4o:1,K3o:1,K2o:1,"
-    "QJo:1,QTo:1,Q9o:1,Q8o:1,Q7o:1,Q6o:1,Q5o:1,Q4o:1,Q3o:1,Q2o:1,"
-    "JTo:1,J9o:1,J8o:1,J7o:1,J6o:1,J5o:1,J4o:1,J3o:1,J2o:1,"
-    "T9o:1,T8o:1,T7o:1,T6o:1,T5o:1,T4o:1,T3o:1,T2o:1,"
-    "98o:1,97o:1,96o:1,95o:1,94o:1,93o:1,92o:1,87o:1,86o:1,85o:1,84o:1,83o:1,82o:1,"
-    "76o:1,75o:1,74o:1,73o:1,72o:1,65o:1,64o:1,63o:1,62o:1,54o:1,53o:1,52o:1,43o:1,42o:1,32o:1"
+    "KQo:1,KJo:1,KTo:1,K9o:1,K8o:1,K7o:0.5,"
+    "QJo:1,QTo:1,Q9o:1,JTo:1,J9o:1,T9o:1"
 )
-
-BASELINE_IP_RANGE = BASELINE_OOP_RANGE
 
 
 def baseline_gto_ranges() -> tuple[str, str]:

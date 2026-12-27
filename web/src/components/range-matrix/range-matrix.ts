@@ -181,7 +181,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   }
 
   const grid = getHandClassGrid();
-  const rankLabels = grid.map((row) => row[0].highRank);
+  const rankLabels = grid.map((row, idx) => row[idx].highRank);
 
   let weights: Record<string, number> = normalizeRangeWeights(options.weights ?? {});
   let mode: RangeMatrixMode = options.mode ?? 'range';

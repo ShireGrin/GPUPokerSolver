@@ -237,3 +237,8 @@ select.input {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--accent);
 }
+
+/* Ensure HTML hidden attribute always wins over component display: flex/grid rules. */
+[hidden] {
+  display: none !important;
+}

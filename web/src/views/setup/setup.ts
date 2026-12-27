@@ -1,4 +1,4 @@
-import { SolverClient, type GpuEstimateResponse, type GpuMode, type SolverEngine, type SolverPrecision, type TreeEstimateResponse, type PlayerStreetConfig, type StreetCfg } from '../../api/solverClient';
+import { SolverApiError, SolverClient, type GpuEstimateResponse, type GpuMode, type SolverEngine, type SolverPrecision, type TreeEstimateResponse, type PlayerStreetConfig, type StreetCfg } from '../../api/solverClient';
 import { BB_DEFEND_VS_BTN_PRESET, BTN_OPEN_45_PRESET, countRangeCombos, tryParseRangeText, type RangeWeights } from '../../lib/ranges';
 import { sharedSolverTelemetry, type SolverTelemetrySnapshot } from '../../lib/useSolverTelemetry';
 import { createBoardPicker, type BoardPickerController } from '../../components/board-picker/board-picker';
@@ -39,7 +39,7 @@ const DEFAULT_STATE: SetupState = {
     river: { oop: [50, 100], ip: [50, 100] },
   },
   engine: 'gpu_hip',
-  precision: 'fp16',
+  precision: 'bf16',
   gpuMode: 'auto',
   threads: 32,
   useIsomorphism: true,
@@ -63,6 +63,19 @@ function formatSizes(sizes: number[]): string {
 
 function boardString(picker: BoardPickerController): string {
   return picker.getBoardText();
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof SolverApiError) {
+    const body = err.body as { error?: unknown; detail?: unknown } | null;
+    if (body && typeof body.error === 'string' && body.error.trim()) {
+      return `${body.error} (HTTP ${err.status})`;
+    }
+    if (body && typeof body.detail === 'string' && body.detail.trim()) {
+      return `${body.detail} (HTTP ${err.status})`;
+    }
+  }
+  return err instanceof Error ? err.message : String(err);
 }
 
 export function createSetupView(options: { mount?: HTMLElement; client?: SolverClient } = {}): HTMLElement {
@@ -228,7 +241,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     };
   };
 
-  const runBuild = async (): Promise<void> => {
+  const runBuild = async (): Promise<boolean> => {
     state.status = 'Building tree...';
     state.error = null;
     renderStatus();
@@ -236,18 +249,21 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       await client.buildTree(buildPayload());
       state.status = 'Tree built.';
       window.dispatchEvent(new CustomEvent('setup:tree-built', { bubbles: true }));
+      renderStatus();
+      return true;
     } catch (err) {
-      state.error = err instanceof Error ? err.message : String(err);
+      state.error = formatError(err);
+      renderStatus();
+      return false;
     }
-    renderStatus();
   };
 
   const runEstimate = async (): Promise<void> => {
     state.status = 'Estimating VRAM...';
     state.error = null;
     renderStatus();
-    try {
-      state.estimate = await client.estimateTree({
+    const requestEstimate = () =>
+      client.estimateTree({
         engine: state.engine,
         precision: state.precision,
         gpu_mode: state.gpuMode,
@@ -255,10 +271,25 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
         range_oop: rangeText.oop,
         range_ip: rangeText.ip,
       });
+    try {
+      state.estimate = await requestEstimate();
       state.status = 'VRAM estimated.';
       renderEstimate();
     } catch (err) {
-      state.error = err instanceof Error ? err.message : String(err);
+      if (err instanceof SolverApiError && err.status === 409) {
+        const built = await runBuild();
+        if (built) {
+          try {
+            state.estimate = await requestEstimate();
+            state.status = 'Tree built & VRAM estimated.';
+            renderEstimate();
+          } catch (retryErr) {
+            state.error = formatError(retryErr);
+          }
+        }
+      } else {
+        state.error = formatError(err);
+      }
     }
     renderStatus();
   };
@@ -279,7 +310,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       });
       state.status = 'Solve started.';
     } catch (err) {
-      state.error = err instanceof Error ? err.message : String(err);
+      state.error = formatError(err);
     }
     renderStatus();
   };
@@ -292,7 +323,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       await client.stopSolve();
       state.status = 'Stop requested.';
     } catch (err) {
-      state.error = err instanceof Error ? err.message : String(err);
+      state.error = formatError(err);
     }
     renderStatus();
   };

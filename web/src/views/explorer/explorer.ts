@@ -657,7 +657,7 @@ export function createExplorerView(options: {
 
   const reSolve = async (): Promise<void> => {
     try {
-      await client.startSolve({ engine: 'gpu_hip', precision: 'fp16', gpu_mode: 'auto', iterations: 500, accuracy: 0.5 });
+      await client.startSolve({ engine: 'gpu_hip', precision: 'bf16', gpu_mode: 'auto', iterations: 500, accuracy: 0.5 });
       if (lockStatus) lockStatus.textContent = 'Re-solve started.';
     } catch (error) {
       if (lockStatus) lockStatus.textContent = error instanceof Error ? `Re-solve failed: ${error.message}` : 'Re-solve failed.';

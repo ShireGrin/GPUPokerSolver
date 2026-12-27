@@ -118,14 +118,12 @@
 .board-picker__deck {
   display: grid;
   grid-template-columns: 22px repeat(13, minmax(0, 1fr));
-  grid-template-rows: repeat(4, minmax(0, 1fr));
+  grid-template-rows: 18px repeat(4, 28px);
   gap: 3px;
-  height: 140px;
-  padding: 5px;
+  padding: 6px;
   border: 1px solid var(--border, #243040);
   border-radius: var(--radius, 8px);
   background: var(--bg-elevated, #0f151d);
-  overflow: hidden;
 }
 
 .board-picker__rank-head,
