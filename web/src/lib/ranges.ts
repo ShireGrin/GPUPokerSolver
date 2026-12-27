@@ -35,7 +35,7 @@ export interface HandClass {
   readonly kind: HandSuitKind;
   /** Index in the canonical 0..168 hand-class order. */
   readonly index: number;
-  /** Column (0..12) in the 13x13 grid, ordered 2..A left to right. */
+  /** Column (0..12) in the 13x13 grid, ordered A..2 left to right. */
   readonly gridColumn: number;
   /** Row (0..12) in the 13x13 grid, ordered A..2 top to bottom. */
   readonly gridRow: number;
@@ -125,7 +125,9 @@ function makeHandClass(
     throw new RangeError(`Invalid hand class ranks: ${highRank}${lowRank}`);
   }
   const suffix = kind === 'pair' ? '' : kind === 'suited' ? 's' : 'o';
-  const gridColumn = highRankValue - 2;
+  // Grid axes run A..2 left to right and top to bottom, so A maps to index 0
+  // and 2 maps to index 12. For pairs this places AA at [0][0] and 22 at [12][12].
+  const gridColumn = 14 - highRankValue;
   const gridRow = 14 - highRankValue;
   return {
     code: `${highRank}${lowRank}${suffix}`,
@@ -146,15 +148,15 @@ function buildGrid(): HandClass[] {
     if (handClass.kind === 'pair') {
       grid[handClass.gridRow * RANK_COUNT + handClass.gridColumn] = handClass;
     } else if (handClass.kind === 'suited') {
-      // Suited hands are in the upper-right triangle: column = high rank,
-      // row = low rank.
-      const column = handClass.highRankValue - 2;
+      // Suited hands are in the upper-right triangle (row < column): column is
+      // the high rank (closer to A), row is the low rank.
+      const column = 14 - handClass.highRankValue;
       const row = 14 - handClass.lowRankValue;
       grid[row * RANK_COUNT + column] = handClass;
     } else {
-      // Offsuit hands are in the lower-left triangle: column = low rank,
-      // row = high rank.
-      const column = handClass.lowRankValue - 2;
+      // Offsuit hands are in the lower-left triangle (row > column): row is the
+      // high rank (closer to A), column is the low rank.
+      const column = 14 - handClass.lowRankValue;
       const row = 14 - handClass.highRankValue;
       grid[row * RANK_COUNT + column] = handClass;
     }
@@ -172,8 +174,9 @@ export function getAllHandClassCodes(): readonly string[] {
 
 /**
  * Return the 13x13 grid of hand classes. Rows run A..2 top to bottom and columns
- * run 2..A left to right. Pairs are on the diagonal, suited hands are in the
- * upper-right triangle, and offsuit hands are in the lower-left triangle.
+ * run A..2 left to right, so AA is at [0][0] and 22 is at [12][12]. Pairs are on
+ * the diagonal, suited hands are in the upper-right triangle (row < column),
+ * and offsuit hands are in the lower-left triangle (row > column).
  */
 export function getHandClassGrid(): readonly (readonly HandClass[])[] {
   const rows: HandClass[][] = [];

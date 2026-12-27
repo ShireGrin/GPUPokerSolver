@@ -1,0 +1,194 @@
+<section class="setup-view" aria-label="Setup & Solve">
+  <header class="setup-header">
+    <div class="setup-header__title">
+      <h1>Setup &amp; Solve</h1>
+      <p>Configure the board, ranges, sizing, and engine, then build, estimate VRAM, and launch the solve.</p>
+    </div>
+  </header>
+
+  <div class="setup-grid">
+    <div class="setup-column setup-column--left">
+      <section class="setup-card setup-card--board">
+        <div class="setup-card__head">
+          <h2>Board</h2>
+          <span class="setup-chip" data-board-summary>No board</span>
+        </div>
+        <div class="setup-board-host" data-board-host></div>
+      </section>
+
+      <section class="setup-card setup-card--ranges">
+        <div class="setup-card__head">
+          <h2>Ranges</h2>
+        </div>
+        <div class="range-cards">
+          <article class="range-card" data-range-card="oop">
+            <div class="range-card__head">
+              <div>
+                <span class="range-card__role">OOP</span>
+                <strong class="range-card__combos" data-range-combos="oop">0 combos</strong>
+              </div>
+              <button type="button" class="btn btn--ghost" data-edit-range="oop">Edit</button>
+            </div>
+            <p class="range-card__text" data-range-text="oop">Empty range</p>
+          </article>
+          <article class="range-card" data-range-card="ip">
+            <div class="range-card__head">
+              <div>
+                <span class="range-card__role">IP</span>
+                <strong class="range-card__combos" data-range-combos="ip">0 combos</strong>
+              </div>
+              <button type="button" class="btn btn--ghost" data-edit-range="ip">Edit</button>
+            </div>
+            <p class="range-card__text" data-range-text="ip">Empty range</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="setup-card setup-card--spot">
+        <div class="setup-card__head">
+          <h2>Spot</h2>
+        </div>
+        <div class="setup-fields">
+          <label class="setup-field">
+            <span>Pot</span>
+            <input class="input" type="number" min="0" step="0.1" data-field="pot" />
+          </label>
+          <label class="setup-field">
+            <span>Effective Stack</span>
+            <input class="input" type="number" min="0" step="0.1" data-field="effectiveStack" />
+          </label>
+          <label class="setup-field">
+            <span>Raise Limit</span>
+            <input class="input" type="number" min="0" step="1" data-field="raiseLimit" />
+          </label>
+          <label class="setup-field">
+            <span>All-in Threshold</span>
+            <input class="input" type="number" min="0" max="1" step="0.01" data-field="allInThreshold" />
+          </label>
+        </div>
+      </section>
+    </div>
+
+    <div class="setup-column setup-column--right">
+      <section class="setup-card setup-card--sizing">
+        <div class="setup-card__head">
+          <h2>Bet / Raise Sizes</h2>
+          <span class="setup-chip" data-sizing-summary>Flop · Turn · River</span>
+        </div>
+
+        <div class="sizing-street" data-street="flop">
+          <div class="sizing-street__head"><strong>Flop</strong></div>
+          <div class="sizing-row">
+            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="flop" placeholder="33, 75, 125" /></label>
+            <label class="sizing-input"><span>OOP</span><input class="input" type="text" data-size="flop:oop" placeholder="33, 75" /></label>
+            <label class="sizing-input"><span>IP</span><input class="input" type="text" data-size="flop:ip" placeholder="33, 75" /></label>
+          </div>
+        </div>
+
+        <div class="sizing-street" data-street="turn">
+          <div class="sizing-street__head"><strong>Turn</strong></div>
+          <div class="sizing-row">
+            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="turn" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP</span><input class="input" type="text" data-size="turn:oop" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>IP</span><input class="input" type="text" data-size="turn:ip" placeholder="50, 100" /></label>
+          </div>
+        </div>
+
+        <div class="sizing-street" data-street="river">
+          <div class="sizing-street__head"><strong>River</strong></div>
+          <div class="sizing-row">
+            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="river" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP</span><input class="input" type="text" data-size="river:oop" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>IP</span><input class="input" type="text" data-size="river:ip" placeholder="50, 100" /></label>
+          </div>
+        </div>
+      </section>
+
+      <section class="setup-card setup-card--engine">
+        <div class="setup-card__head">
+          <h2>Engine &amp; Precision</h2>
+        </div>
+        <div class="setup-fields setup-fields--engine">
+          <label class="setup-field">
+            <span>Engine</span>
+            <select class="input" data-engine-field="engine">
+              <option value="gpu_hip">GPU HIP</option>
+              <option value="cpu_pcfr">CPU PCFR</option>
+            </select>
+          </label>
+          <label class="setup-field">
+            <span>Precision</span>
+            <select class="input" data-engine-field="precision">
+              <option value="fp32">FP32</option>
+              <option value="bf16">BF16</option>
+              <option value="fp16" selected>FP16</option>
+              <option value="mixed_fp8">Mixed FP8</option>
+              <option value="fp8">FP8</option>
+            </select>
+          </label>
+          <label class="setup-field">
+            <span>GPU Mode</span>
+            <select class="input" data-engine-field="gpuMode">
+              <option value="auto" selected>Auto</option>
+              <option value="single">Single GPU</option>
+              <option value="multi">Multi GPU</option>
+            </select>
+          </label>
+          <label class="setup-field">
+            <span>Threads</span>
+            <input class="input" type="number" min="1" max="128" step="1" data-engine-field="threads" />
+          </label>
+          <label class="setup-field">
+            <span>Iterations</span>
+            <input class="input" type="number" min="1" step="1" data-engine-field="iterations" />
+          </label>
+          <label class="setup-field">
+            <span>Accuracy (%)</span>
+            <input class="input" type="number" min="0" step="0.01" data-engine-field="exploitabilityTarget" />
+          </label>
+          <label class="setup-field setup-field--checkbox">
+            <span>Use Isomorphism</span>
+            <input type="checkbox" data-engine-field="useIsomorphism" checked />
+          </label>
+        </div>
+      </section>
+
+      <section class="setup-card setup-card--actions">
+        <div class="action-bar" role="group" aria-label="Solve workflow">
+          <button type="button" class="btn btn--primary action-step" data-action="build">1. Build Tree</button>
+          <button type="button" class="btn btn--secondary action-step" data-action="estimate">2. Estimate VRAM</button>
+          <button type="button" class="btn btn--primary action-step" data-action="start">3. Start Solve</button>
+          <button type="button" class="btn btn--danger action-step" data-action="stop" hidden>Stop</button>
+        </div>
+        <div class="setup-status" data-action-status aria-live="polite"></div>
+        <div class="setup-error" data-action-error role="alert" hidden></div>
+      </section>
+
+      <section class="setup-card setup-card--vram" data-vram-card>
+        <div class="setup-card__head">
+          <h2>VRAM Fit</h2>
+          <span class="setup-chip" data-vram-badge>Not estimated</span>
+        </div>
+        <div class="vram-body" data-vram-body>
+          <p class="setup-muted">Estimate VRAM after building the tree.</p>
+        </div>
+      </section>
+
+      <section class="setup-card setup-card--progress" data-progress-card>
+        <div class="setup-card__head">
+          <h2>Solve Progress</h2>
+          <span class="setup-chip" data-progress-state>Idle</span>
+        </div>
+        <div class="progress-body" data-progress-body>
+          <div class="progress-bar"><div class="progress-bar__fill" data-progress-fill></div></div>
+          <p class="setup-muted" data-progress-text>No active solve.</p>
+        </div>
+        <div class="progress-actions">
+          <button type="button" class="btn btn--primary" data-explore-strategy disabled>Explore Strategy →</button>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <div class="setup-modal-host" data-range-modal-host></div>
+</section>

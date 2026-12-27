@@ -1,0 +1,81 @@
+<section class="explorer-view" aria-label="Strategy &amp; Lock">
+  <header class="explorer-header">
+    <div class="explorer-header__title">
+      <h1>Strategy &amp; Lock</h1>
+      <p>Browse the solved game tree, inspect combo strategy and EV, then lock actions and re-solve.</p>
+    </div>
+  </header>
+
+  <div class="explorer-empty" data-empty-state hidden>
+    <div class="explorer-empty__card">
+      <h2>No solved tree yet</h2>
+      <p>Build a tree and start a solve first. Strategy and lock tools activate as soon as a tree is available.</p>
+      <div class="explorer-empty__actions">
+        <button type="button" class="btn btn--primary" data-go-tourneys>Open Tourneys</button>
+        <button type="button" class="btn" data-go-setup>Open Setup &amp; Solve</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="explorer-loading" data-loading-state hidden>
+    <p role="status">Checking solver status…</p>
+  </div>
+
+  <div class="explorer-content" data-explorer-content hidden>
+    <nav class="explorer-bar" aria-label="Action path and street controls">
+      <div class="explorer-bar__path">
+        <ol class="explorer-breadcrumb" data-breadcrumb></ol>
+        <div class="explorer-street" data-street-bar role="group" aria-label="Street"></div>
+      </div>
+      <div class="explorer-aggregate" data-aggregate-actions></div>
+    </nav>
+
+    <div class="explorer-chance" data-chance-strip hidden>
+      <div class="explorer-chance__head">
+        <span class="explorer-chance__title">Choose next board card</span>
+        <span class="explorer-chance__hint" data-chance-hint></span>
+      </div>
+      <div class="explorer-chance__grid" data-chance-grid role="group" aria-label="Available next board cards"></div>
+    </div>
+
+    <div class="explorer-main">
+      <section class="explorer-heatmap-panel" aria-label="Strategy and EV heatmap">
+        <div class="explorer-panel-head">
+          <h2>Range Heatmap</h2>
+          <span class="explorer-chip" data-heatmap-status>Waiting for node</span>
+        </div>
+        <div class="explorer-heatmap-host" data-heatmap-host></div>
+      </section>
+
+      <aside class="explorer-inspector" aria-label="Inspector">
+        <div class="explorer-tabs" role="tablist" aria-label="Inspector sections">
+          <button type="button" class="explorer-tab is-active" role="tab" aria-selected="true" data-tab="detail">Combo Detail</button>
+          <button type="button" class="explorer-tab" role="tab" aria-selected="false" data-tab="lock">Node Lock</button>
+        </div>
+
+        <section class="explorer-tabpanel" role="tabpanel" data-tabpanel="detail">
+          <div class="explorer-detail" data-combo-detail>
+            <p class="explorer-placeholder">Select a hand class on the heatmap to inspect combo strategy.</p>
+          </div>
+        </section>
+
+        <section class="explorer-tabpanel" role="tabpanel" data-tabpanel="lock" hidden>
+          <div class="explorer-lock" data-lock-panel>
+            <div class="explorer-lock__summary" data-lock-summary>
+              <span>No hand class selected.</span>
+            </div>
+            <div class="explorer-lock__actions">
+              <button type="button" class="btn btn--primary" data-lock-apply disabled>Apply Lock</button>
+              <button type="button" class="btn" data-lock-clear>Clear Locks</button>
+              <button type="button" class="btn btn--accent" data-lock-resolve>Re-Solve</button>
+            </div>
+            <div class="explorer-lock__status" data-lock-status role="status" aria-live="polite"></div>
+            <div class="explorer-lock__sliders" data-lock-sliders></div>
+          </div>
+        </section>
+      </aside>
+    </div>
+
+    <div class="explorer-error" data-error-banner role="alert" hidden></div>
+  </div>
+</section>

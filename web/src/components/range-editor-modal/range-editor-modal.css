@@ -1,0 +1,269 @@
+/* Range Editor Modal: IP/OOP editing over the shared 13x13 Range Matrix. */
+
+.range-editor-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4, 16px);
+  color: var(--text, #e6edf3);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+
+.range-editor-modal[hidden] {
+  display: none;
+}
+
+.range-editor-modal__backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(4, 8, 13, 0.74);
+  backdrop-filter: blur(2px);
+}
+
+.range-editor-modal__dialog {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(1180px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: hidden;
+  border: 1px solid var(--border-strong, #33465e);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--panel, #121821);
+  box-shadow: var(--shadow-lg, 0 18px 48px rgba(0, 0, 0, 0.6));
+}
+
+.range-editor-modal__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4, 16px);
+  padding: var(--space-4, 16px) var(--space-5, 20px);
+  border-bottom: 1px solid var(--border, #243040);
+  background: var(--panel-2, #161e29);
+}
+
+.range-editor-modal__title {
+  font-size: var(--text-lg, 16px);
+}
+
+.range-editor-modal__subtitle {
+  margin-top: 3px;
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-sm, 12px);
+}
+
+.range-editor-modal__close {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  font-size: var(--text-base, 14px);
+}
+
+.range-editor-modal__tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  padding: var(--space-2, 8px) var(--space-5, 20px);
+  border-bottom: 1px solid var(--border, #243040);
+  background: var(--bg-elevated, #0f151d);
+}
+
+.range-editor-modal__tab {
+  appearance: none;
+  padding: 6px 14px;
+  border: 1px solid var(--border, #243040);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted, #8b98a9);
+  font: inherit;
+  font-size: var(--text-sm, 12px);
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.range-editor-modal__tab:hover,
+.range-editor-modal__tab:focus-visible {
+  color: var(--text, #e6edf3);
+  border-color: var(--border-strong, #33465e);
+  outline: none;
+}
+
+.range-editor-modal__tab.is-active {
+  background: var(--warning-bg, rgba(245, 158, 11, 0.14));
+  border-color: var(--accent, #f59e0b);
+  color: var(--accent-strong, #fbbf24);
+}
+
+.range-editor-modal__combo-badge {
+  margin-left: auto;
+  padding: 3px 10px;
+  border: 1px solid var(--border, #243040);
+  border-radius: 999px;
+  background: var(--panel-2, #161e29);
+  color: var(--text, #e6edf3);
+  font-size: var(--text-xs, 11px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.range-editor-modal__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: var(--space-4, 16px);
+  padding: var(--space-4, 16px) var(--space-5, 20px);
+  overflow: auto;
+}
+
+.range-editor-modal__matrix-pane {
+  min-width: 0;
+}
+
+.range-editor-modal__side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+  min-width: 0;
+}
+
+.range-editor-modal__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: var(--space-3, 12px);
+  border: 1px solid var(--border, #243040);
+  border-radius: var(--radius, 8px);
+  background: var(--bg-elevated, #0f151d);
+}
+
+.range-editor-modal__section--actions {
+  flex-direction: row;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  background: transparent;
+  border-color: transparent;
+  padding: 0;
+}
+
+.range-editor-modal__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+}
+
+.range-editor-modal__section-title {
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-xs, 11px);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.range-editor-modal__slider-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+}
+
+.range-editor-modal__slider {
+  flex: 1 1 auto;
+  accent-color: var(--accent, #f59e0b);
+  cursor: pointer;
+}
+
+.range-editor-modal__slider-value {
+  min-width: 42px;
+  text-align: right;
+  color: var(--accent-strong, #fbbf24);
+  font-size: var(--text-sm, 12px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.range-editor-modal__hint {
+  color: var(--text-faint, #5f6c7d);
+  font-size: var(--text-xs, 11px);
+  line-height: 1.4;
+}
+
+.range-editor-modal__presets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.range-editor-modal__preset {
+  appearance: none;
+  padding: 8px;
+  border: 1px solid var(--border, #243040);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--panel-2, #161e29);
+  color: var(--text, #e6edf3);
+  font: inherit;
+  font-size: var(--text-xs, 11px);
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.range-editor-modal__preset:hover,
+.range-editor-modal__preset:focus-visible {
+  border-color: var(--accent, #f59e0b);
+  background: var(--panel-hover, #1b2532);
+  outline: none;
+}
+
+.range-editor-modal__preset.is-active {
+  border-color: var(--accent, #f59e0b);
+  color: var(--accent-strong, #fbbf24);
+}
+
+.range-editor-modal__sync-state {
+  color: var(--success, #10b981);
+  font-size: var(--text-xs, 11px);
+  font-weight: 600;
+}
+
+.range-editor-modal__sync-state.is-error {
+  color: var(--danger, #ef4444);
+}
+
+.range-editor-modal__textarea {
+  min-height: 96px;
+  resize: vertical;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  line-height: 1.4;
+}
+
+.range-editor-modal__text-actions {
+  display: flex;
+  gap: var(--space-2, 8px);
+}
+
+.range-editor-modal__error {
+  color: var(--danger, #ef4444);
+  font-size: var(--text-xs, 11px);
+}
+
+@media (max-width: 900px) {
+  .range-editor-modal__body {
+    grid-template-columns: 1fr;
+  }
+
+  .range-editor-modal__dialog {
+    max-height: calc(100vh - 16px);
+  }
+
+  .range-editor-modal {
+    padding: 8px;
+  }
+}
