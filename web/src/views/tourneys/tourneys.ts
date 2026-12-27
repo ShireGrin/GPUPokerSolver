@@ -26,6 +26,8 @@ export interface LoadSpotPayload {
   range_oop?: string;
   range_ip?: string;
   bet_sizes?: { flop?: number[]; turn?: number[]; river?: number[] };
+  preselected_turn?: string;
+  preselected_river?: string;
 }
 
 export type SpotVariant = 'gto' | 'villain';
@@ -522,6 +524,8 @@ export function createTourneysView(options: TourneysViewOptions = {}): TourneysV
         range_oop: payload.range_oop,
         range_ip: payload.range_ip,
         bet_sizes: payload.bet_sizes,
+        preselected_turn: payload.preselected_turn ?? detail.preselected_turn,
+        preselected_river: payload.preselected_river ?? detail.preselected_river,
       },
       variant,
       detail,

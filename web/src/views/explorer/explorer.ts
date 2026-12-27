@@ -1,21 +1,20 @@
 /**
  * Strategy & Lock explorer view (Tab 3).
  *
- * Shows a friendly empty state until `health.has_tree === true` and never
- * calls `/solver/solve/node` before a tree exists. Once a tree is available it
- * renders a clickable breadcrumb/action/street bar with aggregate range bars,
- * an inline chance-card strip for Turn/River, a crisp 13x13 Strategy/EV
- * heatmap (reusing the shared range-matrix component) and a tabbed inspector
- * for combo detail and node locking.
+ * Responsive 3-column desktop layout:
+ *   - Left:   GameTreePanel (reused component)
+ *   - Center: breadcrumb / street+pot bar / rough strategy cards / RangeMatrix
+ *   - Right:  tabbed Combo Detail (reused component) and Node Lock
  */
 
 import {
   SolverClient,
   type ActionNodeResponse,
   type ChanceNodeResponse,
-  type HealthResponse,
   type NodeAction,
   type SolveNodeResponse,
+  type TreeStructureNode,
+  type TreeStructureResponse,
 } from '../../api/solverClient';
 import {
   cardDisplaySymbolColored,
@@ -25,7 +24,21 @@ import {
   type Card,
 } from '../../lib/cards';
 import { sharedSolverTelemetry } from '../../lib/useSolverTelemetry';
-import { createRangeMatrix, type RangeMatrixController, type RangeMatrixHeatData, type ActionColorKind, type StrategySlice } from '../../components/range-matrix/range-matrix';
+import {
+  createRangeMatrix,
+  type RangeMatrixController,
+  type RangeMatrixHeatData,
+  type ActionColorKind,
+  type StrategySlice,
+} from '../../components/range-matrix/range-matrix';
+import {
+  createGameTreePanel,
+  type GameTreePanelController,
+} from '../../components/game-tree-panel/game-tree-panel';
+import {
+  createComboDetailPanel,
+  type ComboDetailPanelController,
+} from '../../components/combo-detail-panel/combo-detail-panel';
 import templateHtml from './explorer.html?raw';
 import './explorer.css';
 
@@ -122,6 +135,10 @@ function parseCards(value: string): Card[] {
   return parsed ?? [];
 }
 
+function normalizeBoardString(value: string): string {
+  return parseCards(value).map((c) => c.code).join(',');
+}
+
 function appendCard(cards: string, code: string): string {
   const existing = parseCards(cards).map((c) => c.code);
   if (!existing.includes(code)) existing.push(code);
@@ -194,6 +211,53 @@ function computeAggregateFrequency(
   return samples === 0 ? 0 : clamp01(total / samples);
 }
 
+function rankOrder(rank: string): number {
+  const order = 'AKQJT98765432';
+  const idx = order.indexOf(rank.toUpperCase());
+  return idx < 0 ? 99 : idx;
+}
+
+function normalizeComboToHandClass(combo: string): string | null {
+  const trimmed = combo.trim();
+  if (trimmed.length < 4) return null;
+  const rank1 = trimmed[0]?.toUpperCase() ?? '';
+  const suit1 = trimmed[1]?.toLowerCase() ?? '';
+  const rank2 = trimmed[2]?.toUpperCase() ?? '';
+  const suit2 = trimmed[3]?.toLowerCase() ?? '';
+  if (!rank1 || !rank2) return null;
+  const hi = rankOrder(rank1) <= rankOrder(rank2) ? rank1 : rank2;
+  const lo = hi === rank1 ? rank2 : rank1;
+  if (hi === lo) return `${hi}${lo}`;
+  if (!suit1 || !suit2) return `${hi}${lo}o`;
+  return `${hi}${lo}${suit1 === suit2 ? 's' : 'o'}`;
+}
+
+function flattenStructureNodes(structure: TreeStructureResponse): TreeStructureNode[] {
+  const collected: TreeStructureNode[] = [];
+  const visit = (node: TreeStructureNode | undefined): void => {
+    if (!node) return;
+    collected.push(node);
+    for (const action of node.actions ?? []) {
+      if (action.child) visit(action.child);
+      for (const child of action.children ?? []) visit(child);
+    }
+    if (node.child) visit(node.child);
+    for (const child of node.children ?? []) visit(child);
+  };
+  if (structure.root) visit(structure.root);
+  for (const node of structure.nodes ?? []) {
+    if (node !== structure.root) visit(node);
+  }
+  return collected;
+}
+
+function findNodeById(nodes: readonly TreeStructureNode[], nodeId: string): TreeStructureNode | null {
+  for (const node of nodes) {
+    if (node.node_id === nodeId) return node;
+  }
+  return null;
+}
+
 export function createExplorerView(options: {
   mount?: HTMLElement;
   client?: SolverClient;
@@ -209,6 +273,7 @@ export function createExplorerView(options: {
   const emptyState = element.querySelector<HTMLElement>('[data-empty-state]');
   const loadingState = element.querySelector<HTMLElement>('[data-loading-state]');
   const content = element.querySelector<HTMLElement>('[data-explorer-content]');
+  const treeHost = element.querySelector<HTMLElement>('[data-tree-host]');
   const breadcrumbEl = element.querySelector<HTMLElement>('[data-breadcrumb]');
   const streetBar = element.querySelector<HTMLElement>('[data-street-bar]');
   const aggregateEl = element.querySelector<HTMLElement>('[data-aggregate-actions]');
@@ -217,7 +282,7 @@ export function createExplorerView(options: {
   const chanceGrid = element.querySelector<HTMLElement>('[data-chance-grid]');
   const heatmapHost = element.querySelector<HTMLElement>('[data-heatmap-host]');
   const heatmapStatus = element.querySelector<HTMLElement>('[data-heatmap-status]');
-  const comboDetailEl = element.querySelector<HTMLElement>('[data-combo-detail]');
+  const comboDetailHost = element.querySelector<HTMLElement>('[data-combo-detail-host]');
   const lockSummary = element.querySelector<HTMLElement>('[data-lock-summary]');
   const lockSliders = element.querySelector<HTMLElement>('[data-lock-sliders]');
   const lockStatus = element.querySelector<HTMLElement>('[data-lock-status]');
@@ -229,16 +294,26 @@ export function createExplorerView(options: {
   const tabPanels = Array.from(element.querySelectorAll<HTMLElement>('[data-tabpanel]'));
 
   let matrix: RangeMatrixController | null = null;
+  let treePanel: GameTreePanelController | null = null;
+  let comboDetailPanel: ComboDetailPanelController | null = null;
+
   let hasTree = false;
   let initialBoard = '';
+  let rootRound = 1;
   let cards = '';
   let currentNode: SolveNodeResponse | null = null;
+  let currentNodeId = ROOT_NODE_ID;
   let breadcrumb: BreadcrumbEntry[] = [];
   let selectedHandClass: string | null = null;
+  let pinnedHandClass: string | null = null;
+  let hoveredHandClass: string | null = null;
   let loading = false;
   let requestToken = 0;
   let disposed = false;
   let pendingChance: { nodeId: string; cards: string; childNodeId?: string } | null = null;
+  let structureNodes: TreeStructureNode[] = [];
+  let preselectedTurn = '';
+  let preselectedRiver = '';
 
   const setError = (message: string | null): void => {
     if (!errorBanner) return;
@@ -272,6 +347,64 @@ export function createExplorerView(options: {
   element.querySelector<HTMLButtonElement>('[data-go-setup]')?.addEventListener('click', () => {
     options.onNavigate?.('setup');
   });
+
+  const cardsForRound = (targetRound: number, turn?: string | null, river?: string | null): string => {
+    const needed = Math.max(0, targetRound - rootRound);
+    if (needed === 0) return '';
+    const t = normalizeBoardString(turn ?? '');
+    const r = normalizeBoardString(river ?? '');
+    if (needed === 1) return t;
+    return [t, r].filter(Boolean).join(',');
+  };
+
+  const ensureTreePanel = (): GameTreePanelController | null => {
+    if (!treeHost) return null;
+    if (!treePanel) {
+      treePanel = createGameTreePanel({
+        mount: treeHost,
+        board: initialBoard,
+        onSelectNode: (nodeId) => {
+          const node = findNodeById(structureNodes, nodeId);
+          const runout = treePanel?.getRunout();
+          const targetRound = node?.round ?? rootRound;
+          const nodeCards = cardsForRound(
+            targetRound,
+            runout?.turn ?? (preselectedTurn || null),
+            runout?.river ?? (preselectedRiver || null),
+          );
+          breadcrumb = [{ nodeId, cards: nodeCards, label: node?.label ?? nodeId }];
+          cards = nodeCards;
+          void navigate(nodeId, nodeCards, false);
+        },
+        turn: preselectedTurn || null,
+        river: preselectedRiver || null,
+        onRunoutChange: (turn, river) => {
+          void handleRunoutChange(turn ?? undefined, river ?? undefined);
+        },
+      });
+    }
+    return treePanel;
+  };
+
+  const ensureComboDetailPanel = (): ComboDetailPanelController | null => {
+    if (!comboDetailHost) return null;
+    if (!comboDetailPanel) {
+      comboDetailPanel = createComboDetailPanel({
+        mount: comboDetailHost,
+        heatData: {},
+        pinnedHandClass: pinnedHandClass,
+        hoveredHandClass: hoveredHandClass,
+      });
+    }
+    return comboDetailPanel;
+  };
+
+  const syncComboDetailSelection = (): void => {
+    const panel = ensureComboDetailPanel();
+    if (!panel) return;
+    panel.setHovered(hoveredHandClass);
+    panel.setPinned(pinnedHandClass);
+  };
 
   const buildHeatData = (node: ActionNodeResponse): RangeMatrixHeatData => {
     const accum = new Map<string, { freqSums: number[]; count: number; evSum: number; evCount: number }>();
@@ -449,61 +582,6 @@ export function createExplorerView(options: {
     }
   };
 
-  const renderComboDetail = (node: ActionNodeResponse | null, handClass: string | null): void => {
-    if (!comboDetailEl) return;
-    if (!node || !handClass) {
-      comboDetailEl.innerHTML = '<p class="explorer-placeholder">Select a hand class on the heatmap to inspect combo strategy.</p>';
-      return;
-    }
-    const combos = node.combos ?? [];
-    const strategy = node.strategy;
-    const evs = node.evs;
-    const matching: { combo: string; slices: { label: string; freq: number; color: string }[]; ev: number | null }[] = [];
-    const actionCount = node.actions.length;
-    for (let comboIdx = 0; comboIdx < combos.length; comboIdx += 1) {
-      const combo = combos[comboIdx];
-      if (!combo || normalizeComboToHandClass(combo) !== handClass) continue;
-      const stratVec = getComboActionVector(strategy, combo, actionCount);
-      const evVec = getComboActionVector(evs, combo, actionCount);
-      const slices: { label: string; freq: number; color: string }[] = [];
-      for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
-        const action = node.actions[aIdx];
-        const freq = clamp01(Number(stratVec?.[aIdx] ?? 0));
-        slices.push({ label: actionLabel(action), freq, color: ACTION_COLORS[actionKind(action)] });
-      }
-      let ev: number | null = null;
-      if (evVec) {
-        let weightedEv = 0;
-        let weightSum = 0;
-        for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
-          const v = evVec[aIdx];
-          const p = slices[aIdx]?.freq ?? 0;
-          if (typeof v === 'number' && Number.isFinite(v)) {
-            weightedEv += p * v;
-            weightSum += p;
-          }
-        }
-        if (weightSum > 0) ev = weightedEv / weightSum;
-      }
-      matching.push({ combo, slices, ev });
-    }
-    if (matching.length === 0) {
-      comboDetailEl.innerHTML = `<p class="explorer-placeholder">No combos available for ${escapeHtml(handClass)} at this node.</p>`;
-      return;
-    }
-    comboDetailEl.innerHTML = matching.map((item) => {
-      const bar = item.slices.map((s) => `<span class="explorer-detail__seg" style="width:${(s.freq * 100).toFixed(1)}%;background:${s.color}" title="${escapeHtml(s.label)} ${(s.freq * 100).toFixed(0)}%"></span>`).join('');
-      const legend = item.slices.map((s) => `<span class="explorer-detail__legend-item"><span class="explorer-detail__swatch" style="background:${s.color}"></span>${escapeHtml(s.label)} ${(s.freq * 100).toFixed(0)}%</span>`).join('');
-      return `
-        <div class="explorer-detail__combo">
-          <div class="explorer-detail__head"><strong>${escapeHtml(item.combo)}</strong>${item.ev !== null ? `<span class="explorer-detail__ev">EV ${item.ev.toFixed(2)}</span>` : ''}</div>
-          <div class="explorer-detail__bar" aria-hidden="true">${bar}</div>
-          <div class="explorer-detail__legend">${legend}</div>
-        </div>
-      `;
-    }).join('');
-  };
-
   const renderLockPanel = (node: ActionNodeResponse | null, handClass: string | null): void => {
     if (lockSummary) {
       lockSummary.textContent = handClass ? `Selected: ${handClass}` : 'No hand class selected.';
@@ -549,9 +627,15 @@ export function createExplorerView(options: {
         mount: heatmapHost,
         mode: 'strategy',
         readOnly: true,
+        onHover: (detail) => {
+          hoveredHandClass = detail?.handClass ?? null;
+          syncComboDetailSelection();
+        },
         onSelect: (detail) => {
-          selectedHandClass = detail.handClass;
-          renderComboDetail(currentNode?.type === 'action' ? currentNode : null, selectedHandClass);
+          if (!detail) return;
+          pinnedHandClass = pinnedHandClass === detail.handClass ? null : detail.handClass;
+          selectedHandClass = pinnedHandClass;
+          syncComboDetailSelection();
           renderLockPanel(currentNode?.type === 'action' ? currentNode : null, selectedHandClass);
         },
       });
@@ -565,10 +649,13 @@ export function createExplorerView(options: {
       matrix.setHeatData(null);
       if (heatmapStatus) heatmapStatus.textContent = 'No action node';
     }
+    ensureComboDetailPanel()?.setHeatData(node ? buildHeatData(node) : {});
+    syncComboDetailSelection();
   };
 
   const renderNode = (node: SolveNodeResponse): void => {
     currentNode = node;
+    currentNodeId = node.node_id;
     pendingChance = null;
     if (chanceStrip) chanceStrip.hidden = true;
     renderStreetBar(node);
@@ -577,19 +664,16 @@ export function createExplorerView(options: {
     if (node.type === 'action') {
       renderAggregateBars(node);
       renderHeatmap(node);
-      renderComboDetail(node, selectedHandClass);
       renderLockPanel(node, selectedHandClass);
     } else if (node.type === 'chance') {
       if (aggregateEl) aggregateEl.replaceChildren();
       pendingChance = { nodeId: node.node_id, cards, childNodeId: node.child_node_id };
       renderChanceStrip(node);
       renderHeatmap(null);
-      renderComboDetail(null, selectedHandClass);
       renderLockPanel(null, selectedHandClass);
     } else {
       if (aggregateEl) aggregateEl.replaceChildren();
       renderHeatmap(null);
-      renderComboDetail(null, selectedHandClass);
       renderLockPanel(null, selectedHandClass);
     }
   };
@@ -609,6 +693,7 @@ export function createExplorerView(options: {
         breadcrumb = [{ nodeId, cards: nextCards, label: breadcrumbLabel(node) }];
       }
       renderNode(node);
+      ensureTreePanel()?.setActiveNode(nodeId);
     } catch (error) {
       if (disposed || token !== requestToken) return;
       setError(error instanceof Error ? `Unable to load node: ${error.message}` : 'Unable to load node.');
@@ -617,13 +702,52 @@ export function createExplorerView(options: {
     }
   };
 
+  const handleRunoutChange = async (turn?: string, river?: string): Promise<void> => {
+    if (!hasTree) return;
+    const activeRound = currentNode?.round ?? rootRound;
+    const nextCards = cardsForRound(activeRound, turn, river);
+    cards = nextCards;
+    if (activeRound > rootRound || currentNode?.type === 'chance') {
+      await navigate(currentNodeId, nextCards, false);
+    }
+  };
+
+  const loadStructure = async (): Promise<TreeStructureResponse | null> => {
+    try {
+      const structure = await client.getTreeStructure();
+      structureNodes = flattenStructureNodes(structure);
+      ensureTreePanel()?.setTree(structure);
+      return structure;
+    } catch (error) {
+      const status = (error as { status?: number })?.status;
+      if (status === 404) {
+        structureNodes = [];
+        ensureTreePanel()?.setTree(null);
+        return null;
+      }
+      setError(error instanceof Error ? `Unable to load tree structure: ${error.message}` : 'Unable to load tree structure.');
+      return null;
+    }
+  };
+
   const loadHealthAndTree = async (): Promise<void> => {
     showLoading(true);
     setError(null);
     try {
-      const health: HealthResponse = await client.getHealth();
+      const [health, structure] = await Promise.all([
+        client.getHealth(),
+        loadStructure().catch(() => null),
+      ]);
       if (disposed) return;
-      hasTree = Boolean(health.has_tree);
+      hasTree = Boolean(health.has_tree || structure);
+      const structureBoard = (structure as { board?: string } | null)?.board;
+      if (typeof structureBoard === 'string' && structureBoard) {
+        initialBoard = normalizeBoardString(structureBoard);
+      } else if (!initialBoard && health.board) {
+        initialBoard = normalizeBoardString(health.board);
+      }
+      rootRound = structure?.round ?? structure?.root?.round ?? health.round ?? (parseCards(initialBoard).length >= 5 ? 3 : parseCards(initialBoard).length === 4 ? 2 : 1);
+      ensureTreePanel()?.setBoard(initialBoard);
       if (emptyState) emptyState.hidden = hasTree;
       if (content) content.hidden = !hasTree;
       if (hasTree) {
@@ -700,51 +824,54 @@ export function createExplorerView(options: {
   const onReloadEvent = (): void => {
     void loadHealthAndTree();
   };
-  const onTreeBuilt = (event: Event): void => {
-    const detail = (event as CustomEvent<{ board?: string }>).detail;
+  const onRunoutChanged = (event: Event): void => {
+    const detail = (event as CustomEvent<{ board?: string; preselectedTurn?: string; preselectedRiver?: string }>).detail;
     if (detail && typeof detail.board === 'string') {
-      initialBoard = detail.board;
+      initialBoard = normalizeBoardString(detail.board);
+    }
+    if (detail) {
+      preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
+      preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
+      ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
+    }
+  };
+  const onTreeBuilt = (event: Event): void => {
+    const detail = (event as CustomEvent<{ board?: string; preselectedTurn?: string; preselectedRiver?: string }>).detail;
+    if (detail && typeof detail.board === 'string') {
+      initialBoard = normalizeBoardString(detail.board);
+    }
+    if (detail) {
+      preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
+      preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
+      ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
     }
     cards = '';
     selectedHandClass = null;
+    pinnedHandClass = null;
+    hoveredHandClass = null;
     void loadHealthAndTree();
   };
   window.addEventListener('setup:explore-strategy', onReloadEvent);
   window.addEventListener('setup:tree-built', onTreeBuilt);
+  window.addEventListener('setup:runout-changed', onRunoutChanged);
 
   (element as HTMLElement & { destroy?: () => void }).destroy = () => {
     disposed = true;
     unsubscribeTelemetry();
     window.removeEventListener('setup:explore-strategy', onReloadEvent);
     window.removeEventListener('setup:tree-built', onTreeBuilt);
+    window.removeEventListener('setup:runout-changed', onRunoutChanged);
     matrix?.destroy();
+    treePanel?.destroy?.();
+    comboDetailPanel?.destroy?.();
     element.remove();
   };
 
   if (options.mount) options.mount.append(element);
 
+  ensureTreePanel();
+  ensureComboDetailPanel();
   void loadHealthAndTree();
 
   return element;
-}
-
-function normalizeComboToHandClass(combo: string): string | null {
-  const trimmed = combo.trim();
-  if (trimmed.length < 4) return null;
-  const rank1 = trimmed[0]?.toUpperCase() ?? '';
-  const suit1 = trimmed[1]?.toLowerCase() ?? '';
-  const rank2 = trimmed[2]?.toUpperCase() ?? '';
-  const suit2 = trimmed[3]?.toLowerCase() ?? '';
-  if (!rank1 || !rank2) return null;
-  const hi = rankOrder(rank1) <= rankOrder(rank2) ? rank1 : rank2;
-  const lo = hi === rank1 ? rank2 : rank1;
-  if (hi === lo) return `${hi}${lo}`;
-  if (!suit1 || !suit2) return `${hi}${lo}o`;
-  return `${hi}${lo}${suit1 === suit2 ? 's' : 'o'}`;
-}
-
-function rankOrder(rank: string): number {
-  const order = 'AKQJT98765432';
-  const idx = order.indexOf(rank.toUpperCase());
-  return idx < 0 ? 99 : idx;
 }

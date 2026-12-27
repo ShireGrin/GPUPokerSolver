@@ -33,6 +33,10 @@ export interface SolverPayload {
   effective_stack: number;
   street: string;
   bet_sizes?: SolverBetSizes;
+  /** Optional actual turn card from the imported hand (distinct from `board`). */
+  preselected_turn?: string;
+  /** Optional actual river card from the imported hand (distinct from `board`). */
+  preselected_river?: string;
 }
 
 export interface VillainProfile {
@@ -106,6 +110,10 @@ export interface HandDetail extends HandSummary {
   villain_range_source?: 'cluster' | 'fallback';
   gto_solver_payload?: SolverPayload;
   villain_solver_payload?: SolverPayload;
+  /** Optional actual turn card of the hand, used to pre-highlight the runout. */
+  preselected_turn?: string;
+  /** Optional actual river card of the hand, used to pre-highlight the runout. */
+  preselected_river?: string;
 }
 
 export interface LeakDecision {

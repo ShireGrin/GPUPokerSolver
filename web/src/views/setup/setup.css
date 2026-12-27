@@ -205,6 +205,38 @@
   font-weight: 600;
 }
 
+.sizing-head__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sizing-allin-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.sizing-allin {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted, #8b949e);
+  cursor: pointer;
+}
+
+.sizing-allin input[type='checkbox'] {
+  accent-color: var(--accent, #58a6ff);
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+
 .sizing-row {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr);
