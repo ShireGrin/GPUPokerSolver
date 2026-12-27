@@ -6,8 +6,6 @@ import logging
 from decimal import Decimal
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
-
 from db import (
     default_players,
     get_config_snapshot,
@@ -16,6 +14,7 @@ from db import (
     solver_connection,
     solver_url,
 )
+from fastapi import FastAPI, HTTPException, Query
 from pt4 import (
     classify_smart_participation,
     decode_board,
@@ -29,6 +28,7 @@ from pt4 import (
     fetch_tourneys,
     fetch_villain_name,
 )
+
 from ranges import baseline_gto_ranges, build_solver_payload, lookup_cluster_range
 
 logger = logging.getLogger(__name__)
@@ -129,6 +129,9 @@ def _smart_info(row: dict[str, Any]) -> dict[str, Any] | None:
         row.get("cnt_players_f"),
         row.get("cnt_players_t"),
         row.get("cnt_players_r"),
+        eff_stack_f=row.get("amt_f_effective_stack"),
+        eff_stack_t=row.get("amt_t_effective_stack"),
+        eff_stack_r=row.get("amt_r_effective_stack"),
     )
 
 
@@ -278,6 +281,8 @@ def hand_detail(
 
     street = cls["solvable_street"] if cls else "flop"
     board = decode_board(_board_cards(row), street)
+    preselected_turn = decode_card(int(row.get("card_4") or 0))
+    preselected_river = decode_card(int(row.get("card_5") or 0))
     pot = _float_or(row.get(f"amt_pot_{street[0]}"))
     stack = _float_or(row.get(f"amt_{street[0]}_effective_stack"))
 
@@ -305,6 +310,8 @@ def hand_detail(
 
     base_oop, base_ip = baseline_gto_ranges()
     gto_payload = build_solver_payload(board, solver_pot, solver_stack, base_oop, base_ip, street)
+    gto_payload["preselected_turn"] = preselected_turn
+    gto_payload["preselected_river"] = preselected_river
 
     if cluster_range:
         # Apply villain's cluster range only to villain's side (OOP if hero is IP, IP if hero is OOP).
@@ -315,6 +322,8 @@ def hand_detail(
         villain_oop, villain_ip = base_oop, base_ip
         villain_source = "fallback"
     villain_payload = build_solver_payload(board, solver_pot, solver_stack, villain_oop, villain_ip, street)
+    villain_payload["preselected_turn"] = preselected_turn
+    villain_payload["preselected_river"] = preselected_river
 
     detail = _serialise_row(row)
     detail.update(
@@ -322,6 +331,8 @@ def hand_detail(
             "smart_classification": cls,
             "solvable_street": cls["solvable_street"] if cls else None,
             "board": board,
+            "preselected_turn": preselected_turn,
+            "preselected_river": preselected_river,
             "pot": pot,
             "effective_stack": stack,
             "pot_bb": round(pot / bb, 2) if bb > 0 else None,

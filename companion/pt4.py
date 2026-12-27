@@ -30,6 +30,16 @@ def decode_board(cards: list[int], street: str = "flop") -> str:
     return ",".join(decode_card(c) for c in cards[:count] if decode_card(c))
 
 
+def _stack_unsolvable(eff_stack: float | None) -> bool:
+    """True when an explicit effective stack is present and non-positive (zero-stack/all-in)."""
+    if eff_stack is None:
+        return False
+    try:
+        return float(eff_stack) <= 0
+    except (TypeError, ValueError):
+        return False
+
+
 def classify_smart_participation(
     flg_f_saw: bool,
     flg_t_saw: bool,
@@ -37,6 +47,10 @@ def classify_smart_participation(
     cnt_players_f: int | None,
     cnt_players_t: int | None,
     cnt_players_r: int | None,
+    *,
+    eff_stack_f: float | None = None,
+    eff_stack_t: float | None = None,
+    eff_stack_r: float | None = None,
 ) -> dict[str, Any] | None:
     """Classify a hand into Smart Hand Participation buckets.
 
@@ -44,16 +58,30 @@ def classify_smart_participation(
     - 2-way Flop: flg_f_saw and cnt_players_f == 2
     - HU-narrowed Turn: flg_t_saw and cnt_players_f > 2 and cnt_players_t == 2
     - HU-narrowed River: flg_r_saw and cnt_players_t > 2 and cnt_players_r == 2
+
+    Optional effective-stack arguments exclude zero-stack / all-in streets: when
+    an argument is provided and <= 0 that street is treated as unsolvable. When
+    an argument is None the legacy (stack-agnostic) behaviour is preserved.
     """
     cf = cnt_players_f or 0
     ct = cnt_players_t or 0
     cr = cnt_players_r or 0
 
-    if flg_r_saw and ct > 2 and cr == 2:
+    if (
+        flg_r_saw
+        and ct > 2
+        and cr == 2
+        and not _stack_unsolvable(eff_stack_r)
+    ):
         return {"solvable_street": "river", "label": "HU-narrowed River"}
-    if flg_t_saw and cf > 2 and ct == 2:
+    if (
+        flg_t_saw
+        and cf > 2
+        and ct == 2
+        and not _stack_unsolvable(eff_stack_t)
+    ):
         return {"solvable_street": "turn", "label": "HU-narrowed Turn"}
-    if flg_f_saw and cf == 2:
+    if flg_f_saw and cf == 2 and not _stack_unsolvable(eff_stack_f):
         return {"solvable_street": "flop", "label": "2-way Flop"}
     return None
 
@@ -61,9 +89,12 @@ def classify_smart_participation(
 # SQL fragments reused by endpoints.
 SMART_PARTICIPATION_SQL = """
 (
-    (ps.flg_f_saw = true AND s.cnt_players_f = 2)
-    OR (ps.flg_t_saw = true AND s.cnt_players_f > 2 AND s.cnt_players_t = 2)
-    OR (ps.flg_r_saw = true AND s.cnt_players_t > 2 AND s.cnt_players_r = 2)
+    (ps.flg_f_saw = true AND s.cnt_players_f = 2
+        AND COALESCE(ps.amt_f_effective_stack, 0) > 0)
+    OR (ps.flg_t_saw = true AND s.cnt_players_f > 2 AND s.cnt_players_t = 2
+        AND COALESCE(ps.amt_t_effective_stack, 0) > 0)
+    OR (ps.flg_r_saw = true AND s.cnt_players_t > 2 AND s.cnt_players_r = 2
+        AND COALESCE(ps.amt_r_effective_stack, 0) > 0)
 )
 """
 
@@ -212,6 +243,9 @@ def fetch_hands(
             row.get("cnt_players_f"),
             row.get("cnt_players_t"),
             row.get("cnt_players_r"),
+            eff_stack_f=row.get("amt_f_effective_stack"),
+            eff_stack_t=row.get("amt_t_effective_stack"),
+            eff_stack_r=row.get("amt_r_effective_stack"),
         )
         row["smart_classification"] = cls
         result.append(row)
