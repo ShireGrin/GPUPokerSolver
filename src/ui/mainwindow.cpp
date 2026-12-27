@@ -76,23 +76,33 @@ MainWindow::MainWindow(QWidget *parent) :
             if (leftItem) {
                 if (QWidget* w = leftItem->widget()) {
                     leftHost = w;
+                    delete leftItem;  // QWidgetItem wrapper only; the widget stays alive
                 } else if (QLayout* l = leftItem->layout()) {
+                    // QLayout inherits QLayoutItem, so l == leftItem here. Detach
+                    // it from oldRoot and hand ownership to leftHost WITHOUT
+                    // deleting leftItem (that would destroy the layout).
+                    l->setParent(nullptr);
                     leftHost = new QWidget();
                     l->setContentsMargins(0, 0, 0, 0);
                     leftHost->setLayout(l);
+                } else {
+                    delete leftItem;  // spacer or other plain item
                 }
-                delete leftItem;
             }
             QWidget* rightHost = nullptr;
             if (rightItem) {
                 if (QWidget* w = rightItem->widget()) {
                     rightHost = w;
+                    delete rightItem;  // QWidgetItem wrapper only; the widget stays alive
                 } else if (QLayout* l = rightItem->layout()) {
+                    // See leftItem: l == rightItem, so keep it alive for rightHost.
+                    l->setParent(nullptr);
                     rightHost = new QWidget();
                     l->setContentsMargins(0, 0, 0, 0);
                     rightHost->setLayout(l);
+                } else {
+                    delete rightItem;  // spacer or other plain item
                 }
-                delete rightItem;
             }
             delete oldRoot;
 
@@ -1499,19 +1509,23 @@ void MainWindow::on_estimateMemoryButtom_clicked()
             if (active_devices < visible_devices) {
                 message += tr("  - enable Multi-GPU (All compatible GPUs / custom count) to split across %1 devices").arg(visible_devices) + QStringLiteral("\n");
             }
-            if (active_devices > 1) {
-                // Per-device multi-GPU slices for the current preset, using the
-                // live free-VRAM-aware split, to show where the overflow sits.
+            if (active_devices == 1 && visible_devices > 1) {
+                // Single-GPU mode overflows on a multi-GPU machine: show how the
+                // demand would split per-device across all visible GPUs using the
+                // live free-VRAM-aware split and each GPU's 95% free cap.
                 const HipPCfrSolver::GpuVramEstimate alt = alt_est(preset);
-                if (alt.per_device_bytes.size() == (size_t)active_devices) {
+                if (alt.per_device_bytes.size() == (size_t)alt_devices) {
                     message += tr("  multi-GPU per-device estimate (current preset):") + QStringLiteral("\n");
-                    for (int d = 0; d < active_devices; ++d) {
+                    for (int d = 0; d < alt_devices; ++d) {
                         const double slice_gb = (double)alt.per_device_bytes[d] / (1024.0 * 1024.0 * 1024.0);
-                        const double cap_gb = dev_mem[d].ok ? dev_mem[d].free_gb * 0.95 : 0.0;
-                        message += tr("    GPU [%1]: ~%2 GB (95%% cap %3 GB)")
+                        const double cap_gb = (d < (int)alt_device_free_bytes.size())
+                            ? (double)alt_device_free_bytes[d] * 0.95 / (1024.0 * 1024.0 * 1024.0)
+                            : 0.0;
+                        message += tr("    GPU [%1]: ~%2 GB (95% cap %3 GB)")
                                        .arg(d)
                                        .arg(QString::number(slice_gb, 'f', 2),
-                                            dev_mem[d].ok ? QString::number(cap_gb, 'f', 2) : tr("n/a"))
+                                            (d < (int)alt_device_free_bytes.size())
+                                                ? QString::number(cap_gb, 'f', 2) : tr("n/a"))
                                  + QStringLiteral("\n");
                     }
                 }
