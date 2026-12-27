@@ -358,10 +358,9 @@ MainWindow::MainWindow(QWidget *parent) :
                     });
                 }
                 this->preflopSolverWindow->importPreflopHand(hand);
-                this->preflopSolverWindow->show();
+                this->preflopSolverWindow->showMaximized();
                 this->preflopSolverWindow->raise();
                 this->preflopSolverWindow->activateWindow();
-                QTimer::singleShot(100, this->preflopSolverWindow, &QWidget::showMaximized);
             } else {
                 // Set board
                 ui->boardText->setText(hand.board);
@@ -421,10 +420,6 @@ MainWindow::MainWindow(QWidget *parent) :
         dialog.exec();
     });
 
-    // Maximize the window on start after the event loop maps the window
-    QTimer::singleShot(100, this, [this]() {
-        this->setWindowState(this->windowState() | Qt::WindowMaximized);
-    });
 }
 
 QSTextEdit * MainWindow::get_logwindow(){
@@ -1025,7 +1020,7 @@ void MainWindow::openStrategyExplorer(bool maximized)
         this->strategyExplorer->raise();
         this->strategyExplorer->activateWindow();
         if (maximized) {
-            QTimer::singleShot(100, this->strategyExplorer, &QWidget::showMaximized);
+            this->strategyExplorer->showMaximized();
         } else {
             this->strategyExplorer->showNormal();
         }
@@ -1041,8 +1036,7 @@ void MainWindow::openStrategyExplorer(bool maximized)
     });
 
     if (maximized) {
-        this->strategyExplorer->show();
-        QTimer::singleShot(100, this->strategyExplorer, &QWidget::showMaximized);
+        this->strategyExplorer->showMaximized();
     } else {
         this->strategyExplorer->show();
     }
@@ -1741,9 +1735,9 @@ void MainWindow::on_oopRangeText_textChanged()
 void MainWindow::on_actionPreflopSolver_triggered()
 {
     if (this->preflopSolverWindow) {
+        this->preflopSolverWindow->showMaximized();
         this->preflopSolverWindow->raise();
         this->preflopSolverWindow->activateWindow();
-        QTimer::singleShot(100, this->preflopSolverWindow, &QWidget::showMaximized);
         return;
     }
     this->preflopSolverWindow = new PreflopSolverWindow(this->qSolverJob, this);
@@ -1751,6 +1745,5 @@ void MainWindow::on_actionPreflopSolver_triggered()
     connect(this->preflopSolverWindow, &QObject::destroyed, this, [this]() {
         this->preflopSolverWindow = nullptr;
     });
-    this->preflopSolverWindow->show();
-    QTimer::singleShot(100, this->preflopSolverWindow, &QWidget::showMaximized);
+    this->preflopSolverWindow->showMaximized();
 }
