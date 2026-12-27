@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
@@ -53,6 +54,8 @@ def _float_or(value: Any, fallback: float = 0.0) -> float:
 def _serialise(value: Any) -> Any:
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
+    if isinstance(value, Decimal):
+        return float(value)
     return str(value)
 
 
@@ -133,13 +136,30 @@ def _board_cards(row: dict[str, Any]) -> list[Any]:
     return [row.get(f"card_{i}") for i in range(1, 6)]
 
 
-def _attach_villain_profile(item: dict[str, Any]) -> None:
+def _decode_hero_hole_cards(row: dict[str, Any]) -> str:
+    h1 = row.get("holecard_1")
+    h2 = row.get("holecard_2")
+    if h1 and h2:
+        c1 = decode_card(int(h1))
+        c2 = decode_card(int(h2))
+        if c1 and c2:
+            return c1 + c2
+    cls_str = row.get("hole_cards_class")
+    if cls_str:
+        return str(cls_str)
+    return ""
+
+
+def _attach_villain_profile(item: dict[str, Any], sconn=None) -> None:
     villain = item.get("villain_name")
     if not villain:
         return
     try:
-        with solver_connection() as sconn:
+        if sconn is not None:
             profile = fetch_player_profile(sconn, villain)
+        else:
+            with solver_connection() as conn:
+                profile = fetch_player_profile(conn, villain)
         if profile:
             item["villain_profile"] = _serialise_row(profile)
     except Exception as exc:  # noqa: BLE001
@@ -187,17 +207,34 @@ def tourney_hands(
                     item["effective_stack"] = _float_or(row.get("amt_r_effective_stack"))
 
                 hero = str(row.get("player_name") or "")
+                bb = _float_or(row.get("amt_bb"), 0.0)
+                item["hero_cards"] = _decode_hero_hole_cards(row)
+                item["hero_hole_cards"] = item["hero_cards"]
+                item["pot_bb"] = round(item["pot"] / bb, 2) if bb > 0 else None
+                item["effective_stack_bb"] = round(item["effective_stack"] / bb, 2) if bb > 0 else None
+                pos_key = f"flg_{cls['solvable_street'][0]}_has_position" if cls else "flg_f_has_position"
+                item["hero_is_ip"] = bool(row.get(pos_key))
                 if cls:
                     villain = fetch_villain_name(conn, row["id_hand"], hero, cls["solvable_street"])
                     item["villain_name"] = villain
-                    _attach_villain_profile(item)
 
                 hands.append(item)
 
-            # Attach existing solver decisions (best effort).
+            # Attach villain profiles + existing solver decisions on one shared connection.
             try:
                 with solver_connection() as sconn:
+                    profile_cache: dict[str, dict[str, Any] | None] = {}
                     for item in hands:
+                        villain = item.get("villain_name")
+                        if villain:
+                            if villain not in profile_cache:
+                                try:
+                                    prof = fetch_player_profile(sconn, villain)
+                                    profile_cache[villain] = _serialise_row(prof) if prof else None
+                                except Exception:  # noqa: BLE001
+                                    profile_cache[villain] = None
+                            if profile_cache[villain]:
+                                item["villain_profile"] = profile_cache[villain]
                         try:
                             decisions = fetch_hand_decisions(sconn, item["id_hand"])
                         except Exception:  # noqa: BLE001
@@ -244,9 +281,9 @@ def hand_detail(
     pot = _float_or(row.get(f"amt_pot_{street[0]}"))
     stack = _float_or(row.get(f"amt_{street[0]}_effective_stack"))
 
-    # Hero hole cards (lookup_hole_cards -> id_holecard). PT4 id_holecard is 1..169-ish; fall back cleanly.
-    raw_hole = row.get("id_holecard")
-    hole_cards = decode_card(int(raw_hole)) if raw_hole else ""
+    hole_cards = _decode_hero_hole_cards(row)
+    bb = _float_or(row.get("amt_bb"), 0.0)
+    hero_is_ip = bool(row.get(f"flg_{street[0]}_has_position"))
 
     villain_profile = None
     cluster_range = None
@@ -264,7 +301,9 @@ def hand_detail(
     gto_payload = build_solver_payload(board, pot, stack, base_oop, base_ip, street)
 
     if cluster_range:
-        villain_oop, villain_ip = cluster_range, cluster_range
+        # Apply villain's cluster range only to villain's side (OOP if hero is IP, IP if hero is OOP).
+        villain_oop = cluster_range if hero_is_ip else base_oop
+        villain_ip = base_ip if hero_is_ip else cluster_range
         villain_source = "cluster"
     else:
         villain_oop, villain_ip = base_oop, base_ip
@@ -279,7 +318,11 @@ def hand_detail(
             "board": board,
             "pot": pot,
             "effective_stack": stack,
+            "pot_bb": round(pot / bb, 2) if bb > 0 else None,
+            "effective_stack_bb": round(stack / bb, 2) if bb > 0 else None,
+            "hero_is_ip": hero_is_ip,
             "hero_name": hero,
+            "hero_cards": hole_cards,
             "hero_hole_cards": hole_cards,
             "villain_name": villain,
             "villain_profile": _serialise_row(villain_profile) if villain_profile else None,

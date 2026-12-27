@@ -99,10 +99,10 @@ def fetch_tourneys(
     clauses = [f"p.player_name IN ({_placeholders(players)})"]
     params: list[Any] = list(players)
     if min_buyin is not None:
-        clauses.append("t.buyin >= %s")
+        clauses.append("t.amt_buyin >= %s")
         params.append(min_buyin)
     if max_buyin is not None:
-        clauses.append("t.buyin <= %s")
+        clauses.append("t.amt_buyin <= %s")
         params.append(max_buyin)
     params.extend([limit, offset])
 
@@ -111,19 +111,20 @@ def fetch_tourneys(
             t.id_tourney,
             t.tourney_no,
             t.date_start,
-            t.buyin,
-            t.fee,
+            t.amt_buyin AS buyin,
+            t.amt_fee AS fee,
             t.cnt_players,
-            MIN(thps.finish) AS finish,
-            COALESCE(SUM(thps.amt_won), 0) AS amt_won,
+            MIN(tr.val_finish) AS finish,
+            COALESCE(MAX(tr.amt_won), 0) AS amt_won,
             COUNT(DISTINCT s.id_hand) AS total_hands,
             COUNT(DISTINCT CASE WHEN {SMART_PARTICIPATION_SQL} THEN s.id_hand END) AS smart_solvable_hands
         FROM tourney_summary t
         JOIN tourney_hand_summary s ON s.id_tourney = t.id_tourney
         JOIN tourney_hand_player_statistics ps ON ps.id_hand = s.id_hand
         JOIN player p ON p.id_player = ps.id_player
+        LEFT JOIN tourney_results tr ON tr.id_tourney = t.id_tourney AND tr.id_player = p.id_player
         WHERE {' AND '.join(clauses)}
-        GROUP BY t.id_tourney, t.tourney_no, t.date_start, t.buyin, t.fee, t.cnt_players
+        GROUP BY t.id_tourney, t.tourney_no, t.date_start, t.amt_buyin, t.amt_fee, t.cnt_players
         ORDER BY t.date_start DESC NULLS LAST, t.id_tourney DESC
         LIMIT %s OFFSET %s
     """
@@ -182,8 +183,10 @@ def fetch_hands(
             ps.amt_r_effective_stack,
             s.card_1, s.card_2, s.card_3, s.card_4, s.card_5,
             ps.flg_f_saw, ps.flg_t_saw, ps.flg_r_saw,
-            ps.flg_f_has_position,
+            ps.flg_f_has_position, ps.flg_t_has_position, ps.flg_r_has_position,
+            ps.holecard_1, ps.holecard_2,
             ps.id_holecard,
+            lhc.hole_cards AS hole_cards_class,
             ps.position,
             p.player_name,
             b.amt_bb
@@ -191,6 +194,7 @@ def fetch_hands(
         JOIN tourney_hand_player_statistics ps ON ps.id_hand = s.id_hand
         JOIN player p ON p.id_player = ps.id_player
         LEFT JOIN tourney_blinds b ON s.id_blinds = b.id_blinds
+        LEFT JOIN lookup_hole_cards lhc ON lhc.id_holecard = ps.id_holecard AND lhc.id_gametype = s.id_gametype
         WHERE {' AND '.join(clauses)}
         ORDER BY s.date_played DESC NULLS LAST, s.id_hand DESC
         LIMIT %s OFFSET %s
@@ -229,12 +233,15 @@ def fetch_hand_detail(pt4_conn, id_hand: int, player: str | None = None) -> dict
             ps.amt_f_effective_stack, ps.amt_t_effective_stack, ps.amt_r_effective_stack,
             s.card_1, s.card_2, s.card_3, s.card_4, s.card_5,
             ps.flg_f_saw, ps.flg_t_saw, ps.flg_r_saw,
-            ps.flg_f_has_position, ps.id_holecard, ps.position,
+            ps.flg_f_has_position, ps.flg_t_has_position, ps.flg_r_has_position,
+            ps.holecard_1, ps.holecard_2, ps.id_holecard,
+            lhc.hole_cards AS hole_cards_class, ps.position,
             p.player_name, b.amt_bb
         FROM tourney_hand_summary s
         JOIN tourney_hand_player_statistics ps ON ps.id_hand = s.id_hand
         JOIN player p ON p.id_player = ps.id_player
         LEFT JOIN tourney_blinds b ON s.id_blinds = b.id_blinds
+        LEFT JOIN lookup_hole_cards lhc ON lhc.id_holecard = ps.id_holecard AND lhc.id_gametype = s.id_gametype
         WHERE {' AND '.join(clauses)}
         LIMIT 1
     """
