@@ -21,6 +21,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -77,6 +78,66 @@ def assert_eq(actual, expected, label):
         raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
 
 
+def check_asymmetric_bets(base_url):
+    """OOP and IP must keep independent per-street bet sizes (no overwrite)."""
+    # pot=100 so percentage bet sizes (33%, 75%, 100%) map 1:1 to chip amounts.
+    build_payload = {
+        "board": TINY_BOARD,
+        "range_oop": TINY_RANGE_OOP,
+        "range_ip": TINY_RANGE_IP,
+        "initial_round": 3,
+        "engine": "cpu_pcfr",
+        "pot": 100.0,
+        "effective_stack": 300.0,
+        "oop": {"river": {"bet": [33]}},
+        "ip": {"river": {"bet": [75, 100]}},
+    }
+    status, body = http_json(base_url + "/tree/build", "POST", build_payload)
+    assert_eq(status, 200, "asymmetric /tree/build HTTP status")
+    assert_eq(body.get("status"), "ok", "asymmetric /tree/build status")
+
+    # Root is OOP's decision node: should see only the OOP river bet size.
+    status, root_body = http_json(base_url + "/solve/node?node_id=root")
+    assert_eq(status, 200, "asymmetric /solve/node root HTTP status")
+    root_actions = root_body.get("actions", [])
+    root_amounts = [a.get("amount") for a in root_actions]
+    print(f"[test_server] asymmetric root (OOP) actions: {root_actions!r}")
+    assert any(abs(a - 33.0) < 1.5 for a in root_amounts if isinstance(a, (int, float))), (
+        f"OOP root missing ~33% bet: {root_actions!r}"
+    )
+    assert not any(abs(a - 75.0) < 1.5 or abs(a - 100.0) < 1.5 for a in root_amounts if isinstance(a, (int, float))), (
+        f"OOP root unexpectedly saw IP bet sizes: {root_actions!r}"
+    )
+
+    # Follow OOP's check to reach IP's decision node.
+    check_child = None
+    for action in root_actions:
+        name = str(action.get("action", "")).lower()
+        if "check" in name:
+            check_child = action.get("child_node_id")
+            break
+    assert check_child, f"root has no check action: {root_actions!r}"
+
+    status, ip_body = http_json(base_url + f"/solve/node?node_id={check_child}")
+    assert_eq(status, 200, "asymmetric /solve/node IP child HTTP status")
+    assert ip_body.get("player") != root_body.get("player"), (
+        f"IP child player {ip_body.get('player')} should differ from OOP root {root_body.get('player')}"
+    )
+    ip_actions = ip_body.get("actions", [])
+    ip_amounts = [a.get("amount") for a in ip_actions]
+    print(f"[test_server] asymmetric IP child actions: {ip_actions!r}")
+    assert any(abs(a - 75.0) < 1.5 for a in ip_amounts if isinstance(a, (int, float))), (
+        f"IP child missing ~75% bet: {ip_actions!r}"
+    )
+    assert any(abs(a - 100.0) < 1.5 for a in ip_amounts if isinstance(a, (int, float))), (
+        f"IP child missing ~100% bet: {ip_actions!r}"
+    )
+    assert not any(abs(a - 33.0) < 1.5 for a in ip_amounts if isinstance(a, (int, float))), (
+        f"IP child unexpectedly saw OOP bet size: {ip_actions!r}"
+    )
+    print("[test_server] asymmetric bet sizes OK")
+
+
 def run_smoke(binary, port, engine, iterations, timeout_s):
     base_url = f"http://127.0.0.1:{port}"
     cmd = [
@@ -90,9 +151,12 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
         "holdem",
     ]
     print(f"[test_server] starting: {' '.join(cmd)}")
+    # Capture server output to a temp file rather than a 64 KiB PIPE so verbose
+    # GPU/solver logging can never block the server on anon_pipe_write.
+    log_file = tempfile.TemporaryFile(mode="w+")
     proc = subprocess.Popen(
         cmd,
-        stdout=subprocess.PIPE,
+        stdout=log_file,
         stderr=subprocess.STDOUT,
         text=True,
     )
@@ -117,18 +181,30 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
         estimate_payload = {"engine": engine}
         status, body = http_json(base_url + "/tree/estimate", "POST", estimate_payload)
         assert_eq(status, 200, "/tree/estimate HTTP status")
-        assert "cpu_gb" in body, "/tree/estimate missing cpu_gb"
         assert "system_ram_gb" in body, "/tree/estimate missing system_ram_gb"
         assert "fits" in body, "/tree/estimate missing fits"
-        assert body.get("cpu_gb", 0) > 0, "/tree/estimate cpu_gb must be > 0"
+        if engine == "gpu_hip":
+            assert "total_gb" in body, "/tree/estimate missing total_gb"
+            assert body.get("total_gb", 0) > 0, "/tree/estimate total_gb must be > 0"
+        else:
+            assert "cpu_gb" in body, "/tree/estimate missing cpu_gb"
+            assert body.get("cpu_gb", 0) > 0, "/tree/estimate cpu_gb must be > 0"
         print(f"[test_server] /tree/estimate ok: {body!r}")
+
+        # Asymmetric OOP vs IP bet sizes must be preserved independently.
+        check_asymmetric_bets(base_url)
+
+        # Rebuild the default tree for the rest of the smoke flow.
+        status, body = http_json(base_url + "/tree/build", "POST", build_payload)
+        assert_eq(status, 200, "rebuilt /tree/build HTTP status")
+        assert_eq(body.get("status"), "ok", "rebuilt /tree/build status")
 
         # Query parsing: multiple '&' params, comma-separated cards, URL encoding.
         status, node_body = http_json(
             base_url + "/solve/node?node_id=root&cards=As%2CAd"
         )
         assert_eq(status, 200, "/solve/node query HTTP status")
-        assert_eq(node_body.get("node_id"), "root", "/solve/node query node_id")
+        assert_eq(str(node_body.get("node_id", "")).lower(), "root", "/solve/node query node_id")
 
         # Per-combo lock mask: strategy is action_count * range_size, mask is range_size.
         combos = node_body.get("combos", [])
@@ -192,10 +268,12 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-        output = proc.stdout.read() if proc.stdout else ""
+        log_file.seek(0)
+        output = log_file.read()
+        log_file.close()
         if output:
-            print("[test_server] server output:")
-            print(output)
+            print("[test_server] server output (tail):")
+            print(output[-2000:])
 
 
 def main():

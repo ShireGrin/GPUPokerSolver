@@ -699,14 +699,20 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
             if (entry.is_number()) out.push_back(entry.get<float>());
         }
     };
-    std::vector<float> flop_bets{50.0f};
-    std::vector<float> turn_bets{50.0f};
-    std::vector<float> river_bets{50.0f};
+    // Flat shorthand defaults; each player gets its own copy so `ip` never
+    // overwrites `oop` (or vice versa).
+    std::vector<float> base_flop_bets{50.0f};
+    std::vector<float> base_turn_bets{50.0f};
+    std::vector<float> base_river_bets{50.0f};
+    bool base_allin = true;
     if (body.contains("bet_sizes") && body["bet_sizes"].is_object()) {
         const json& bets = body["bet_sizes"];
-        if (bets.contains("flop")) readSizes(bets["flop"], flop_bets);
-        if (bets.contains("turn")) readSizes(bets["turn"], turn_bets);
-        if (bets.contains("river")) readSizes(bets["river"], river_bets);
+        if (bets.contains("flop")) readSizes(bets["flop"], base_flop_bets);
+        if (bets.contains("turn")) readSizes(bets["turn"], base_turn_bets);
+        if (bets.contains("river")) readSizes(bets["river"], base_river_bets);
+        if (bets.contains("allin") && bets["allin"].is_boolean()) {
+            base_allin = bets["allin"].get<bool>();
+        }
     }
 
     auto readPlayerStreet = [&](const json& player, const char* street,
@@ -721,24 +727,45 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
         if (node.contains("donk")) readSizes(node["donk"], donks);
         if (node.contains("allin") && node["allin"].is_boolean()) allin = node["allin"].get<bool>();
     };
-    std::vector<float> flop_raises{60.0f};
-    std::vector<float> turn_raises{60.0f};
-    std::vector<float> river_raises{60.0f};
-    std::vector<float> flop_donks;
-    std::vector<float> turn_donks;
-    std::vector<float> river_donks;
-    bool allin_enabled = true;
+
+    // Per-player, per-street settings initialized from the flat shorthand.
+    std::vector<float> oop_flop_bets = base_flop_bets;
+    std::vector<float> oop_turn_bets = base_turn_bets;
+    std::vector<float> oop_river_bets = base_river_bets;
+    std::vector<float> oop_flop_raises{60.0f};
+    std::vector<float> oop_turn_raises{60.0f};
+    std::vector<float> oop_river_raises{60.0f};
+    std::vector<float> oop_flop_donks;
+    std::vector<float> oop_turn_donks;
+    std::vector<float> oop_river_donks;
+    bool oop_flop_allin = base_allin;
+    bool oop_turn_allin = base_allin;
+    bool oop_river_allin = base_allin;
+
+    std::vector<float> ip_flop_bets = base_flop_bets;
+    std::vector<float> ip_turn_bets = base_turn_bets;
+    std::vector<float> ip_river_bets = base_river_bets;
+    std::vector<float> ip_flop_raises{60.0f};
+    std::vector<float> ip_turn_raises{60.0f};
+    std::vector<float> ip_river_raises{60.0f};
+    std::vector<float> ip_flop_donks;
+    std::vector<float> ip_turn_donks;
+    std::vector<float> ip_river_donks;
+    bool ip_flop_allin = base_allin;
+    bool ip_turn_allin = base_allin;
+    bool ip_river_allin = base_allin;
+
     if (body.contains("oop") && body["oop"].is_object()) {
         const json& oop = body["oop"];
-        readPlayerStreet(oop, "flop", flop_bets, flop_raises, flop_donks, allin_enabled);
-        readPlayerStreet(oop, "turn", turn_bets, turn_raises, turn_donks, allin_enabled);
-        readPlayerStreet(oop, "river", river_bets, river_raises, river_donks, allin_enabled);
+        readPlayerStreet(oop, "flop", oop_flop_bets, oop_flop_raises, oop_flop_donks, oop_flop_allin);
+        readPlayerStreet(oop, "turn", oop_turn_bets, oop_turn_raises, oop_turn_donks, oop_turn_allin);
+        readPlayerStreet(oop, "river", oop_river_bets, oop_river_raises, oop_river_donks, oop_river_allin);
     }
     if (body.contains("ip") && body["ip"].is_object()) {
         const json& ip = body["ip"];
-        readPlayerStreet(ip, "flop", flop_bets, flop_raises, flop_donks, allin_enabled);
-        readPlayerStreet(ip, "turn", turn_bets, turn_raises, turn_donks, allin_enabled);
-        readPlayerStreet(ip, "river", river_bets, river_raises, river_donks, allin_enabled);
+        readPlayerStreet(ip, "flop", ip_flop_bets, ip_flop_raises, ip_flop_donks, ip_flop_allin);
+        readPlayerStreet(ip, "turn", ip_turn_bets, ip_turn_raises, ip_turn_donks, ip_turn_allin);
+        readPlayerStreet(ip, "river", ip_river_bets, ip_river_raises, ip_river_donks, ip_river_allin);
     }
 
     int current_round = 1;
@@ -769,12 +796,12 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
         float ip_commit = pot / 2.0f;
         float stack = effective_stack + pot / 2.0f;
 
-        StreetSetting flop_ip(flop_bets, flop_raises, std::vector<float>{}, allin_enabled);
-        StreetSetting turn_ip(turn_bets, turn_raises, std::vector<float>{}, allin_enabled);
-        StreetSetting river_ip(river_bets, river_raises, std::vector<float>{}, allin_enabled);
-        StreetSetting flop_oop(flop_bets, flop_raises, flop_donks, allin_enabled);
-        StreetSetting turn_oop(turn_bets, turn_raises, turn_donks, allin_enabled);
-        StreetSetting river_oop(river_bets, river_raises, river_donks, allin_enabled);
+        StreetSetting flop_ip(ip_flop_bets, ip_flop_raises, std::vector<float>{}, ip_flop_allin);
+        StreetSetting turn_ip(ip_turn_bets, ip_turn_raises, std::vector<float>{}, ip_turn_allin);
+        StreetSetting river_ip(ip_river_bets, ip_river_raises, std::vector<float>{}, ip_river_allin);
+        StreetSetting flop_oop(oop_flop_bets, oop_flop_raises, oop_flop_donks, oop_flop_allin);
+        StreetSetting turn_oop(oop_turn_bets, oop_turn_raises, oop_turn_donks, oop_turn_allin);
+        StreetSetting river_oop(oop_river_bets, oop_river_raises, oop_river_donks, oop_river_allin);
         GameTreeBuildingSettings settings(flop_ip, turn_ip, river_ip, flop_oop, turn_oop, river_oop);
 
         std::string suits = "c,d,h,s";
@@ -782,6 +809,18 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
         int compairer_lines = 2598961;
         std::string base_dir = resource_dir_.empty() ? "./resources" : resource_dir_;
         while (base_dir.size() > 1 && base_dir.back() == '/') base_dir.pop_back();
+        const std::string probe_rel = (toLower(mode_) == "shortdeck" || toLower(mode_) == "short_deck")
+            ? "/compairer/card5_dic_zipped_shortdeck.bin"
+            : "/compairer/card5_dic_zipped.bin";
+        if (::access((base_dir + probe_rel).c_str(), R_OK) != 0) {
+            const char* fallbacks[] = {"./src/resources", "../src/resources", "./resources"};
+            for (const char* cand : fallbacks) {
+                if (::access((std::string(cand) + probe_rel).c_str(), R_OK) == 0) {
+                    base_dir = cand;
+                    break;
+                }
+            }
+        }
         std::string compairer_file = base_dir + "/compairer/card5_dic_sorted.txt";
         std::string compairer_bin = base_dir + "/compairer/card5_dic_zipped.bin";
         if (toLower(mode_) == "shortdeck" || toLower(mode_) == "short_deck") {
@@ -1124,13 +1163,13 @@ void SolverHttpServer::handleSolveStart(const HttpRequest& request, int client_f
         if (gpu_mode == "single") {
             launch_options.mode = GpuLaunchMode::Single;
             launch_options.device_count = 0;
-        } else if (gpu_mode == "all" || gpu_mode == "multi_all") {
+        } else if (gpu_mode == "multi" || gpu_mode == "all" || gpu_mode == "multi_all") {
             launch_options.mode = GpuLaunchMode::MultiAll;
             launch_options.device_count = 0;
         } else if (gpu_mode == "count" || gpu_mode == "multi_count") {
             launch_options.mode = GpuLaunchMode::MultiCount;
             launch_options.device_count = gpu_count;
-        } else if (gpu_mode == "env" || gpu_mode == "environment") {
+        } else if (gpu_mode == "auto" || gpu_mode == "env" || gpu_mode == "environment") {
             launch_options.mode = GpuLaunchMode::Environment;
             launch_options.device_count = 0;
         } else {
