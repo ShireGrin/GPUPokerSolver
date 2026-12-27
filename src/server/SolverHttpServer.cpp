@@ -462,6 +462,10 @@ void SolverHttpServer::routeRequest(const HttpRequest& request, int client_fd) {
         handleTreeEstimate(request, client_fd);
         return;
     }
+    if (path == "/tree/structure" && method == "GET") {
+        handleTreeStructure(client_fd);
+        return;
+    }
     if (path == "/solve/start") {
         if (method != "POST") {
             writeJsonError(client_fd, 405, "method not allowed");
@@ -523,6 +527,10 @@ void SolverHttpServer::handleHealth(int client_fd) {
         payload["has_solver"] = static_cast<bool>(solver_);
         payload["job_id"] = job_id_;
         payload["elapsed_ms"] = elapsed_ms_;
+        if (has_tree_) {
+            payload["board"] = tree_board_;
+            payload["round"] = tree_round_;
+        }
         if (!last_session_error_.empty()) {
             payload["last_error"] = last_session_error_;
         }
@@ -876,6 +884,77 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
         setStateLocked(State::Error, exc.what());
         writeJsonError(client_fd, 500, std::string("tree build failed: ") + exc.what());
     }
+}
+
+namespace {
+
+json serializeTreeNode(const std::shared_ptr<GameTreeNode>& node) {
+    json out;
+    if (!node) return out;
+    out["node_id"] = node->getNodeId();
+    out["round"] = GameTreeNode::gameRound2int(node->getRound());
+    out["pot"] = node->getPot();
+
+    GameTreeNode::GameTreeNodeType type = node->getType();
+    if (type == GameTreeNode::GameTreeNodeType::ACTION) {
+        out["type"] = "action";
+        std::shared_ptr<ActionNode> action_node = std::static_pointer_cast<ActionNode>(node);
+        out["player"] = action_node->getPlayer();
+        auto& actions = action_node->getActions();
+        auto& children = action_node->getChildrens();
+        json actions_json = json::array();
+        for (size_t i = 0; i < actions.size(); ++i) {
+            json action;
+            action["action"] = actions[i].pokerActionToString(actions[i].getAction());
+            action["amount"] = actions[i].getAmount();
+            if (i < children.size() && children[i]) {
+                action["child"] = serializeTreeNode(children[i]);
+            }
+            actions_json.push_back(action);
+        }
+        out["actions"] = actions_json;
+    } else if (type == GameTreeNode::GameTreeNodeType::CHANCE) {
+        out["type"] = "chance";
+        std::shared_ptr<ChanceNode> chance_node = std::static_pointer_cast<ChanceNode>(node);
+        auto child = chance_node->getChildren();
+        if (child) {
+            out["child"] = serializeTreeNode(child);
+        }
+    } else if (type == GameTreeNode::GameTreeNodeType::SHOWDOWN) {
+        out["type"] = "showdown";
+    } else {
+        out["type"] = "terminal";
+    }
+    return out;
+}
+
+}  // namespace
+
+void SolverHttpServer::handleTreeStructure(int client_fd) {
+    std::shared_ptr<GameTree> tree;
+    std::string board;
+    int round = 0;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (!solver_ || !has_tree_) {
+            writeJsonError(client_fd, 409, "no tree built yet; call /tree/build first");
+            return;
+        }
+        tree = solver_->get_game_tree();
+        board = tree_board_;
+        round = tree_round_;
+    }
+
+    if (!tree || !tree->getRoot()) {
+        writeJsonError(client_fd, 409, "no tree built yet; call /tree/build first");
+        return;
+    }
+
+    json response;
+    response["board"] = board;
+    response["round"] = round;
+    response["root"] = serializeTreeNode(tree->getRoot());
+    writeResponse(client_fd, 200, response.dump());
 }
 
 void SolverHttpServer::handleTreeEstimate(const HttpRequest& request, int client_fd) {

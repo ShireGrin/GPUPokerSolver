@@ -98,6 +98,7 @@ private:
     void handleGpuStatus(int client_fd);
     void handleTreeBuild(const HttpRequest& request, int client_fd);
     void handleTreeEstimate(const HttpRequest& request, int client_fd);
+    void handleTreeStructure(int client_fd);
     void handleSolveStart(const HttpRequest& request, int client_fd);
     void handleSolveStatus(int client_fd);
     void handleSolveStop(int client_fd);
