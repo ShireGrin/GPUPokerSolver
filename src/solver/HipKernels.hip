@@ -12,18 +12,6 @@
 
 #define BLOCK_SIZE 128
 
-// ----------------------------------------------------------------------------
-// TURN-CHUNK BOUNDARY DEVICE BUFFERS (Part 2a)
-//
-// d_turn_chance_reach holds the CHANCE-node reach captured for one turn-card
-// chunk; d_turn_chance_util accumulates the matching CHANCE utilities. Both use
-// the caller-selected storage format (ReachFmt / UtilFmt) so the boundary
-// buffers stay consistent with the surrounding forward/backward passes.
-// ----------------------------------------------------------------------------
-__device__ void* d_turn_chance_reach = nullptr;
-__device__ void* d_turn_chance_util = nullptr;
-
-
 __device__ inline bool is_locked(const uint8_t* locked_bits, int idx) {
     return (locked_bits[idx >> 3] >> (idx & 7)) & 1;
 }
@@ -228,7 +216,8 @@ __global__ void forward_pass_kernel(
         void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
         int range1_size, int range2_size,
         const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-        const uint8_t* locked
+        const uint8_t* locked,
+        void* turn_chance_reach
         ) {
     int max_range_size = (range1_size > range2_size) ? range1_size : range2_size;
     int node_in_level = blockIdx.x;
@@ -302,6 +291,20 @@ __global__ void forward_pass_kernel(
             }
         }
     } else if (unpack_node_type(state.packed) == 3) { // CHANCE node
+        if (turn_chance_reach != nullptr) {
+            int tc_base = state.child_start_idx * node_data_size;
+            if (t < range1_size) {
+                int p0_parent = node_in_level * node_data_size + t;
+                GpuFmtTag<ReachFmt>::store(turn_chance_reach, tc_base + t,
+                    GpuFmtTag<ReachFmt>::load(reach_probs_in, p0_parent));
+            }
+            if (t < range2_size) {
+                int p1_parent = node_in_level * node_data_size + range1_size + t;
+                GpuFmtTag<ReachFmt>::store(turn_chance_reach, tc_base + range1_size + t,
+                    GpuFmtTag<ReachFmt>::load(reach_probs_in, p1_parent));
+            }
+            return;
+        }
         float scale = 1.0f / (float)(unpack_action_count(state.packed) - 2);
         for (int c = 0; c < unpack_action_count(state.packed); ++c) {
             int child_idx = state.child_start_idx + c;
@@ -567,7 +570,8 @@ __global__ void backward_pass_kernel(
         void* regrets, void* cum_strategies,
         const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
         int range1_size, int range2_size, const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1, const float* dcfr_coeffs,
-        const uint8_t* locked
+        const uint8_t* locked,
+        const float* turn_chance_util
         ) {
     (void)reach_probs;  // backward pass does not consume reach directly
     int max_range_size = (range1_size > range2_size) ? range1_size : range2_size;
@@ -747,6 +751,16 @@ __global__ void backward_pass_kernel(
         }
 
     } else if (unpack_node_type(state.packed) == 3) { // CHANCE node
+        if (turn_chance_util != nullptr) {
+            int tc_base = state.child_start_idx * node_data_size;
+            if (t < range1_size) {
+                GpuFmtTag<UtilFmt>::store(utilities_out, p0_offset + t, turn_chance_util[tc_base + t]);
+            }
+            if (t < range2_size) {
+                GpuFmtTag<UtilFmt>::store(utilities_out, p1_offset + t, turn_chance_util[tc_base + range1_size + t]);
+            }
+            return;
+        }
 
         int child_idx = state.child_start_idx;
         float p0_util = 0.0f;
@@ -796,187 +810,107 @@ __global__ void backward_pass_kernel(
 
 
 // ----------------------------------------------------------------------------
-// TURN-CHUNK BOUNDARY KERNELS (Part 2a)
-//
-// These kernels isolate the turn-card dimension so the solver can process one
-// turn-card chunk at a time. They intentionally mirror the CHANCE reach/util
-// arithmetic in forward_pass_kernel / backward_pass_kernel above, but expose
-// explicit boundary buffers (d_turn_chance_reach and d_turn_chance_util).
+// TURN-CHUNK BOUNDARY KERNELS (3-Phase Adaptive Turn-Chunked Execution)
 // ----------------------------------------------------------------------------
 
-template<GpuStorageFormat RegFmt, GpuStorageFormat CumFmt, GpuStorageFormat ReachFmt>
+template<GpuStorageFormat ReachFmt>
 __global__ void seed_turn_chunk_reach_kernel(
-        const GpuState* states, int num_states, int level_start, int level_count,
-        int next_level_start, void* regrets, const void* cum_strategies,
-        const void* reach_probs_in, void* reach_probs_out, void* turn_chance_reach,
-        int range1_size, int range2_size, int turn_card,
-        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-        const uint8_t* locked) {
+        const GpuState* states, int chunk_l0_start,
+        const TurnChunkSpan* spans, int span_count,
+        const void* turn_chance_reach, void* reach_probs_out,
+        int range1_size, int range2_size,
+        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1) {
+    int span_idx = blockIdx.x;
+    if (span_idx >= span_count) return;
     int max_range_size = (range1_size > range2_size) ? range1_size : range2_size;
-    int node_in_level = blockIdx.x;
-    if (node_in_level >= level_count) return;
     int t = blockIdx.y * blockDim.x + threadIdx.x;
     if (t >= max_range_size) return;
 
+    const TurnChunkSpan span = spans[span_idx];
     int node_data_size = range1_size + range2_size;
-    int state_idx = level_start + node_in_level;
-    const GpuState& state = states[state_idx];
+    int tc_base = span.turn_chance_idx * node_data_size;
+    float scale = (span.valid_turn_count > 2) ? (1.0f / (float)(span.valid_turn_count - 2)) : 1.0f;
 
-    if (unpack_node_type(state.packed) == 0) { // ACTION node
-        int action_count = unpack_action_count(state.packed);
-        int offset = state.trainable_offset;
-        for (int a = 0; a < action_count; ++a) {
-            int child_idx = state.child_start_idx + a;
-            if (child_idx < num_states) {
-                const GpuState& child_state = states[child_idx];
-                int p0_parent = node_in_level * node_data_size + t;
-                int p0_child  = (child_idx - next_level_start) * node_data_size + t;
-                int p1_parent = node_in_level * node_data_size + range1_size + t;
-                int p1_child  = (child_idx - next_level_start) * node_data_size + range1_size + t;
-                if (t < range1_size) {
-                    int card1 = range_cards_0[t].card1;
-                    int card2 = range_cards_0[t].card2;
-                    if (card1 == unpack_turn_card(child_state.packed) || card2 == unpack_turn_card(child_state.packed) ||
-                        card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, 0.0f);
-                    } else {
-                        if (unpack_player(state.packed) == 0) {
-                            float strat = is_locked(locked, offset + t)
-                                ? GpuFmtTag<CumFmt>::load(cum_strategies, offset + a * range1_size + t)
-                                : compute_strategy_prob<RegFmt>(regrets, offset, range1_size, t, action_count, a);
-                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p0_parent) * strat);
-                        } else {
-                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p0_parent));
-                        }
-                    }
-                }
-                if (t < range2_size) {
-                    int card1 = range_cards_1[t].card1;
-                    int card2 = range_cards_1[t].card2;
-                    if (card1 == unpack_turn_card(child_state.packed) || card2 == unpack_turn_card(child_state.packed) ||
-                        card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, 0.0f);
-                    } else {
-                        if (unpack_player(state.packed) == 1) {
-                            float strat = is_locked(locked, offset + t)
-                                ? GpuFmtTag<CumFmt>::load(cum_strategies, offset + a * range2_size + t)
-                                : compute_strategy_prob<RegFmt>(regrets, offset, range2_size, t, action_count, a);
-                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p1_parent) * strat);
-                        } else {
-                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p1_parent));
-                        }
-                    }
-                }
-            }
+    float p0_parent = (t < range1_size) ? GpuFmtTag<ReachFmt>::load(turn_chance_reach, tc_base + t) : 0.0f;
+    float p1_parent = (t < range2_size) ? GpuFmtTag<ReachFmt>::load(turn_chance_reach, tc_base + range1_size + t) : 0.0f;
+    int p0_c1 = (t < range1_size) ? range_cards_0[t].card1 : -1;
+    int p0_c2 = (t < range1_size) ? range_cards_0[t].card2 : -1;
+    int p1_c1 = (t < range2_size) ? range_cards_1[t].card1 : -1;
+    int p1_c2 = (t < range2_size) ? range_cards_1[t].card2 : -1;
+
+    for (int j = 0; j < span.count; ++j) {
+        int l0_idx = span.level0_offset + j;
+        const GpuState& child_state = states[chunk_l0_start + l0_idx];
+        int child_turn = unpack_turn_card(child_state.packed);
+        int child_river = unpack_river_card(child_state.packed);
+        int out_base = l0_idx * node_data_size;
+
+        if (t < range1_size) {
+            bool blocked = (p0_c1 == child_turn || p0_c2 == child_turn ||
+                            p0_c1 == child_river || p0_c2 == child_river);
+            GpuFmtTag<ReachFmt>::store(reach_probs_out, out_base + t, blocked ? 0.0f : (p0_parent * scale));
         }
-    } else if (unpack_node_type(state.packed) == 3) { // CHANCE node
-        int action_count = unpack_action_count(state.packed);
-        float scale = 1.0f / (float)(action_count - 2);
-        for (int c = 0; c < action_count; ++c) {
-            int child_idx = state.child_start_idx + c;
-            if (child_idx < num_states) {
-                const GpuState& child_state = states[child_idx];
-                int child_turn = unpack_turn_card(child_state.packed);
-                int p0_parent = node_in_level * node_data_size + t;
-                int p0_child  = (child_idx - next_level_start) * node_data_size + t;
-                int p1_parent = node_in_level * node_data_size + range1_size + t;
-                int p1_child  = (child_idx - next_level_start) * node_data_size + range1_size + t;
-                if (t < range1_size) {
-                    int card1 = range_cards_0[t].card1;
-                    int card2 = range_cards_0[t].card2;
-                    if (card1 == child_turn || card2 == child_turn ||
-                        card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, 0.0f);
-                    } else {
-                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p0_parent) * scale);
-                    }
-                }
-                if (t < range2_size) {
-                    int card1 = range_cards_1[t].card1;
-                    int card2 = range_cards_1[t].card2;
-                    if (card1 == child_turn || card2 == child_turn ||
-                        card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, 0.0f);
-                    } else {
-                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p1_parent) * scale);
-                    }
-                }
-                // Capture CHANCE reach for the selected turn card. The layout is
-                // [node_in_level][node_data_size] so downstream chunked passes can
-                // seed from a stable boundary buffer.
-                if (child_turn == turn_card) {
-                    int base = node_in_level * node_data_size;
-                    if (t < range1_size) {
-                        float v = GpuFmtTag<ReachFmt>::load(reach_probs_out, p0_child);
-                        GpuFmtTag<ReachFmt>::store(turn_chance_reach, base + t, v);
-                    }
-                    if (t < range2_size) {
-                        float v = GpuFmtTag<ReachFmt>::load(reach_probs_out, p1_child);
-                        GpuFmtTag<ReachFmt>::store(turn_chance_reach, base + range1_size + t, v);
-                    }
-                }
-            }
+        if (t < range2_size) {
+            bool blocked = (p1_c1 == child_turn || p1_c2 == child_turn ||
+                            p1_c1 == child_river || p1_c2 == child_river);
+            GpuFmtTag<ReachFmt>::store(reach_probs_out, out_base + range1_size + t, blocked ? 0.0f : (p1_parent * scale));
         }
     }
 }
 
 template<GpuStorageFormat UtilFmt, GpuStorageFormat LeafFmt>
 __global__ void accum_turn_chunk_util_kernel(
-        const GpuState* states, int num_states, int level_start, int level_count,
-        const void* leaf_utilities, const void* utilities_in, void* turn_chance_util,
-        int next_level_start, int range1_size, int range2_size,
-        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-        int turn_card) {
+        const GpuState* states, int chunk_l0_start,
+        const TurnChunkSpan* spans, int span_count,
+        const void* leaf_utilities, const void* utilities_in,
+        float* turn_chance_util,
+        int range1_size, int range2_size,
+        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1) {
+    int span_idx = blockIdx.x;
+    if (span_idx >= span_count) return;
     int max_range_size = (range1_size > range2_size) ? range1_size : range2_size;
-    int node_in_level = blockIdx.x;
-    if (node_in_level >= level_count) return;
     int t = blockIdx.y * blockDim.x + threadIdx.x;
     if (t >= max_range_size) return;
 
+    const TurnChunkSpan span = spans[span_idx];
     int node_data_size = range1_size + range2_size;
-    int state_idx = level_start + node_in_level;
-    const GpuState& state = states[state_idx];
-    if (unpack_node_type(state.packed) != 3) return; // CHANCE only
+    int p0_c1 = (t < range1_size) ? range_cards_0[t].card1 : -1;
+    int p0_c2 = (t < range1_size) ? range_cards_0[t].card2 : -1;
+    int p1_c1 = (t < range2_size) ? range_cards_1[t].card1 : -1;
+    int p1_c2 = (t < range2_size) ? range_cards_1[t].card2 : -1;
 
-    int action_count = unpack_action_count(state.packed);
-    float p0_util = 0.0f;
-    float p1_util = 0.0f;
-    for (int j = 0; j < action_count; ++j) {
-        int child_idx = state.child_start_idx + j;
-        if (child_idx >= num_states) continue;
-        const GpuState& child_state = states[child_idx];
+    float p0_sum = 0.0f;
+    float p1_sum = 0.0f;
+    for (int j = 0; j < span.count; ++j) {
+        int l0_idx = span.level0_offset + j;
+        const GpuState& child_state = states[chunk_l0_start + l0_idx];
         int child_turn = unpack_turn_card(child_state.packed);
-        if (child_turn != turn_card) continue;
+        int child_river = unpack_river_card(child_state.packed);
         int child_type = unpack_node_type(child_state.packed);
-        if (t < range1_size) {
-            int c1 = range_cards_0[t].card1;
-            int c2 = range_cards_0[t].card2;
-            if (c1 != child_turn && c2 != child_turn &&
-                c1 != unpack_river_card(child_state.packed) && c2 != unpack_river_card(child_state.packed)) {
-                p0_util += (child_type == 1 || child_type == 2)
-                    ? GpuFmtTag<LeafFmt>::load(leaf_utilities, child_state.child_start_idx * node_data_size + t)
-                    : GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx - next_level_start) * node_data_size + t);
-            }
+        bool is_leaf = (child_type == 1 || child_type == 2);
+
+        if (t < range1_size &&
+            p0_c1 != child_turn && p0_c2 != child_turn &&
+            p0_c1 != child_river && p0_c2 != child_river) {
+            p0_sum += is_leaf
+                ? GpuFmtTag<LeafFmt>::load(leaf_utilities, child_state.child_start_idx * node_data_size + t)
+                : GpuFmtTag<UtilFmt>::load(utilities_in, l0_idx * node_data_size + t);
         }
-        if (t < range2_size) {
-            int c1 = range_cards_1[t].card1;
-            int c2 = range_cards_1[t].card2;
-            if (c1 != child_turn && c2 != child_turn &&
-                c1 != unpack_river_card(child_state.packed) && c2 != unpack_river_card(child_state.packed)) {
-                p1_util += (child_type == 1 || child_type == 2)
-                    ? GpuFmtTag<LeafFmt>::load(leaf_utilities, child_state.child_start_idx * node_data_size + range1_size + t)
-                    : GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx - next_level_start) * node_data_size + range1_size + t);
-            }
+        if (t < range2_size &&
+            p1_c1 != child_turn && p1_c2 != child_turn &&
+            p1_c1 != child_river && p1_c2 != child_river) {
+            p1_sum += is_leaf
+                ? GpuFmtTag<LeafFmt>::load(leaf_utilities, child_state.child_start_idx * node_data_size + range1_size + t)
+                : GpuFmtTag<UtilFmt>::load(utilities_in, l0_idx * node_data_size + range1_size + t);
         }
     }
-    int base = node_in_level * node_data_size;
+
+    int tc_base = span.turn_chance_idx * node_data_size;
     if (t < range1_size) {
-        float cur = GpuFmtTag<UtilFmt>::load(turn_chance_util, base + t);
-        GpuFmtTag<UtilFmt>::store(turn_chance_util, base + t, cur + p0_util);
+        turn_chance_util[tc_base + t] += p0_sum;
     }
     if (t < range2_size) {
-        float cur = GpuFmtTag<UtilFmt>::load(turn_chance_util, base + range1_size + t);
-        GpuFmtTag<UtilFmt>::store(turn_chance_util, base + range1_size + t, cur + p1_util);
+        turn_chance_util[tc_base + range1_size + t] += p1_sum;
     }
 }
 
@@ -1147,124 +1081,90 @@ extern "C" {
     }
 
     // ------------------------------------------------------------------------
-    // TURN-CHUNK BOUNDARY LAUNCHERS (Part 2a)
+    // TURN-CHUNK BOUNDARY LAUNCHERS
     // ------------------------------------------------------------------------
 
     void hip_launch_seed_turn_chunk_reach(
-            const GpuState* states, int num_states, int level_start, int level_count,
-            int next_level_start, void* regrets, const void* cum_strategies,
-            const void* reach_probs_in, void* reach_probs_out, void* turn_chance_reach,
-            int range1_size, int range2_size, int turn_card,
+            const GpuState* states, int chunk_l0_start,
+            const TurnChunkSpan* spans, int span_count,
+            const void* turn_chance_reach, void* reach_probs_out,
+            int range1_size, int range2_size,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-            const uint8_t* locked,
-            GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
-            hipStream_t stream) {
+            GpuStorageFormat reach_fmt, hipStream_t stream) {
+        if (span_count <= 0) return;
         int m = (range1_size > range2_size) ? range1_size : range2_size;
-        dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
+        dim3 blocks(span_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
 
-#define TURN_REACH_LAUNCH(R, C, X) \
-    hipLaunchKernelGGL((seed_turn_chunk_reach_kernel<R, C, X>), blocks, threads, 0, stream, \
-            states, num_states, level_start, level_count, next_level_start, \
-            regrets, cum_strategies, reach_probs_in, reach_probs_out, turn_chance_reach, \
-            range1_size, range2_size, turn_card, range_cards_0, range_cards_1, locked)
+#define SEED_CHUNK_LAUNCH(X) \
+    hipLaunchKernelGGL((seed_turn_chunk_reach_kernel<X>), blocks, threads, 0, stream, \
+            states, chunk_l0_start, spans, span_count, turn_chance_reach, reach_probs_out, \
+            range1_size, range2_size, range_cards_0, range_cards_1)
 
-        // Reach capture boundary must always be in FP32 so the turn-chunk
-        // handoff is lossless across all 5 precision presets. (regrets, cum,
-        // reach_probs_in, reach_probs_out) remain in the preset formats.
-        if (regrets_fmt == GPU_STORAGE_FP32 && cum_fmt == GPU_STORAGE_FP32 && reach_fmt == GPU_STORAGE_FP32) {
-            TURN_REACH_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32);
-        } else if (regrets_fmt == GPU_STORAGE_FP16 && cum_fmt == GPU_STORAGE_FP16 && reach_fmt == GPU_STORAGE_FP16) {
-            TURN_REACH_LAUNCH(GPU_STORAGE_FP16, GPU_STORAGE_FP16, GPU_STORAGE_FP16);
-        } else if (regrets_fmt == GPU_STORAGE_BF16 && cum_fmt == GPU_STORAGE_BF16 && reach_fmt == GPU_STORAGE_BF16) {
-            TURN_REACH_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_BF16, GPU_STORAGE_BF16);
-        } else if (regrets_fmt == GPU_STORAGE_BF16 && cum_fmt == GPU_STORAGE_FP8_E5M2 && reach_fmt == GPU_STORAGE_FP8_E5M2) {
-            TURN_REACH_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2);
-        } else if (regrets_fmt == GPU_STORAGE_FP8_E5M2 && cum_fmt == GPU_STORAGE_FP8_E5M2 && reach_fmt == GPU_STORAGE_FP8_E5M2) {
-            TURN_REACH_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2);
+        if (reach_fmt == GPU_STORAGE_FP32) {
+            SEED_CHUNK_LAUNCH(GPU_STORAGE_FP32);
+        } else if (reach_fmt == GPU_STORAGE_FP16) {
+            SEED_CHUNK_LAUNCH(GPU_STORAGE_FP16);
+        } else if (reach_fmt == GPU_STORAGE_BF16) {
+            SEED_CHUNK_LAUNCH(GPU_STORAGE_BF16);
+        } else if (reach_fmt == GPU_STORAGE_FP8_E5M2) {
+            SEED_CHUNK_LAUNCH(GPU_STORAGE_FP8_E5M2);
         } else {
             char msg[256];
-            hip_describe_unsupported_formats("hip_launch_seed_turn_chunk_reach", regrets_fmt, cum_fmt, reach_fmt, cum_fmt, cum_fmt, msg, sizeof(msg));
+            hip_describe_unsupported_formats("hip_launch_seed_turn_chunk_reach", reach_fmt, reach_fmt, reach_fmt, reach_fmt, reach_fmt, msg, sizeof(msg));
             fprintf(stderr, "%s\n", msg);
         }
-#undef TURN_REACH_LAUNCH
+#undef SEED_CHUNK_LAUNCH
     }
 
     void hip_launch_accum_turn_chunk_util(
-            const GpuState* states, int num_states, int level_start, int level_count,
-            const void* leaf_utilities, const void* utilities_in, void* turn_chance_util,
-            int next_level_start, int range1_size, int range2_size,
+            const GpuState* states, int chunk_l0_start,
+            const TurnChunkSpan* spans, int span_count,
+            const void* leaf_utilities, const void* utilities_in,
+            float* turn_chance_util,
+            int range1_size, int range2_size,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-            int turn_card, GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt,
-            hipStream_t stream) {
+            GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt, hipStream_t stream) {
+        if (span_count <= 0) return;
         int m = (range1_size > range2_size) ? range1_size : range2_size;
-        dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
+        dim3 blocks(span_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
 
-#define TURN_UTIL_LAUNCH(U, L) \
+#define ACCUM_CHUNK_LAUNCH(U, L) \
     hipLaunchKernelGGL((accum_turn_chunk_util_kernel<U, L>), blocks, threads, 0, stream, \
-            states, num_states, level_start, level_count, leaf_utilities, utilities_in, \
-            turn_chance_util, next_level_start, range1_size, range2_size, \
-            range_cards_0, range_cards_1, turn_card)
+            states, chunk_l0_start, spans, span_count, leaf_utilities, utilities_in, \
+            turn_chance_util, range1_size, range2_size, range_cards_0, range_cards_1)
 
-        // Support all 5 precision presets: pure FP32/FP16/BF16 plus the mixed
-        // util/leaf pairs from MIXED_COMPACT (BF16/BF16) and FP8_COMPACT
-        // (FP16/FP16). The util/leaf pair is dispatched directly.
         if (util_fmt == GPU_STORAGE_FP32 && leaf_fmt == GPU_STORAGE_FP32) {
-            TURN_UTIL_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32);
+            ACCUM_CHUNK_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32);
         } else if (util_fmt == GPU_STORAGE_FP16 && leaf_fmt == GPU_STORAGE_FP16) {
-            TURN_UTIL_LAUNCH(GPU_STORAGE_FP16, GPU_STORAGE_FP16);
+            ACCUM_CHUNK_LAUNCH(GPU_STORAGE_FP16, GPU_STORAGE_FP16);
         } else if (util_fmt == GPU_STORAGE_BF16 && leaf_fmt == GPU_STORAGE_BF16) {
-            TURN_UTIL_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_BF16);
+            ACCUM_CHUNK_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_BF16);
         } else if (util_fmt == GPU_STORAGE_FP8_E5M2 && leaf_fmt == GPU_STORAGE_FP16) {
-            TURN_UTIL_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP16);
+            ACCUM_CHUNK_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP16);
         } else if (util_fmt == GPU_STORAGE_FP8_E5M2 && leaf_fmt == GPU_STORAGE_BF16) {
-            TURN_UTIL_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_BF16);
+            ACCUM_CHUNK_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_BF16);
         } else {
             char msg[256];
             hip_describe_unsupported_formats("hip_launch_accum_turn_chunk_util", util_fmt, leaf_fmt, util_fmt, leaf_fmt, util_fmt, msg, sizeof(msg));
             fprintf(stderr, "%s\n", msg);
         }
-#undef TURN_UTIL_LAUNCH
-    }
-
-    // Capture CHANCE-node reach for a flop turn card into turn_chance_reach by
-    // reusing the seed kernel's CHANCE branch (ACTION nodes are ignored because
-    // callers pass level ranges containing only the CHANCE node).
-    void hip_launch_capture_flop_chance_reach(
-            const GpuState* states, int num_states, int level_start, int level_count,
-            int next_level_start, void* regrets, const void* cum_strategies,
-            const void* reach_probs_in, void* reach_probs_out, void* turn_chance_reach,
-            int range1_size, int range2_size, int turn_card,
-            const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-            const uint8_t* locked,
-            GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
-            hipStream_t stream) {
-        hip_launch_seed_turn_chunk_reach(states, num_states, level_start, level_count,
-                next_level_start, regrets, cum_strategies, reach_probs_in, reach_probs_out,
-                turn_chance_reach, range1_size, range2_size, turn_card,
-                range_cards_0, range_cards_1, locked,
-                regrets_fmt, cum_fmt, reach_fmt, stream);
-    }
-
-    void* hip_get_turn_chance_reach_buffer() { return d_turn_chance_reach; }
-    void* hip_get_turn_chance_util_buffer() { return d_turn_chance_util; }
-    void hip_set_turn_chance_buffers(void* reach, void* util) {
-        d_turn_chance_reach = reach;
-        d_turn_chance_util = util;
+#undef ACCUM_CHUNK_LAUNCH
     }
 
     // Dispatch macros: instantiate the kernel for a given tuple, or emit a
     // diagnostic and skip. (Kept local to the launchers.)
 
-    void hip_launch_forward_pass(
+    void hip_launch_forward_pass_ex(
             const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
             void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
             int range1_size, int range2_size,
             GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1, const uint8_t* locked,
-            hipStream_t stream
+            void* turn_chance_reach, hipStream_t stream
             ) {
+        if (level_count <= 0) return;
         int m = (range1_size > range2_size) ? range1_size : range2_size;
         dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
@@ -1278,7 +1178,7 @@ extern "C" {
     hipLaunchKernelGGL((forward_pass_kernel<R, C, X>), blocks, threads, 0, stream, \
             states, num_states, level_start, level_count, next_level_start, \
             regrets, cum_strategies, reach_probs_in, reach_probs_out, \
-            range1_size, range2_size, range_cards_0, range_cards_1, locked)
+            range1_size, range2_size, range_cards_0, range_cards_1, locked, turn_chance_reach)
 
         if (regrets_fmt == GPU_STORAGE_FP32 && cum_fmt == GPU_STORAGE_FP32 && reach_fmt == GPU_STORAGE_FP32) {
             FWD_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32);
@@ -1298,7 +1198,21 @@ extern "C" {
 #undef FWD_LAUNCH
     }
 
-    void hip_launch_backward_pass(
+    void hip_launch_forward_pass(
+            const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
+            void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
+            int range1_size, int range2_size,
+            GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
+            const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1, const uint8_t* locked,
+            hipStream_t stream
+            ) {
+        hip_launch_forward_pass_ex(states, num_states, level_start, level_count, next_level_start,
+            regrets, cum_strategies, reach_probs_in, reach_probs_out,
+            range1_size, range2_size, regrets_fmt, cum_fmt, reach_fmt,
+            range_cards_0, range_cards_1, locked, nullptr, stream);
+    }
+
+    void hip_launch_backward_pass_ex(
             const GpuState* states, int num_states, int level_start, int level_count,
             void* regrets, void* cum_strategies,
             const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
@@ -1307,8 +1221,9 @@ extern "C" {
             const float* dcfr_coeffs,
             GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
             GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt,
-            const uint8_t* locked, hipStream_t stream
+            const uint8_t* locked, const float* turn_chance_util, hipStream_t stream
             ) {
+        if (level_count <= 0) return;
         int m = (range1_size > range2_size) ? range1_size : range2_size;
         dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
@@ -1326,7 +1241,7 @@ extern "C" {
             states, num_states, level_start, level_count, \
             regrets, cum_strategies, \
             reach_probs, leaf_utilities, utilities_in, utilities_out, next_level_start, \
-            range1_size, range2_size, range_cards_0, range_cards_1, dcfr_coeffs, locked)
+            range1_size, range2_size, range_cards_0, range_cards_1, dcfr_coeffs, locked, turn_chance_util)
 
         if (regrets_fmt == GPU_STORAGE_FP32 && cum_fmt == GPU_STORAGE_FP32 && reach_fmt == GPU_STORAGE_FP32 && util_fmt == GPU_STORAGE_FP32 && leaf_fmt == GPU_STORAGE_FP32) {
             BWD_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32);
@@ -1344,6 +1259,23 @@ extern "C" {
             fprintf(stderr, "%s\n", msg);
         }
 #undef BWD_LAUNCH
+    }
+
+    void hip_launch_backward_pass(
+            const GpuState* states, int num_states, int level_start, int level_count,
+            void* regrets, void* cum_strategies,
+            const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
+            int range1_size, int range2_size,
+            const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
+            const float* dcfr_coeffs,
+            GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
+            GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt,
+            const uint8_t* locked, hipStream_t stream
+            ) {
+        hip_launch_backward_pass_ex(states, num_states, level_start, level_count,
+            regrets, cum_strategies, reach_probs, leaf_utilities, utilities_in, utilities_out, next_level_start,
+            range1_size, range2_size, range_cards_0, range_cards_1, dcfr_coeffs,
+            regrets_fmt, cum_fmt, reach_fmt, util_fmt, leaf_fmt, locked, nullptr, stream);
     }
 
     void hip_launch_showdown_pass(

@@ -129,6 +129,7 @@ class HipPCfrSolver : public PCfrSolver {
 
     private:
         void buildGpuStates();
+        void buildGpuStatesChunked(int target_chunks);
         void logDetectedGpuDevices();
         void printExpectedVramUsage();
         void setupShowdowns();
@@ -216,6 +217,11 @@ class HipPCfrSolver : public PCfrSolver {
             void* d_leaf_utilities = nullptr;
             void* d_utilities_in = nullptr;
             void* d_utilities_out = nullptr;
+            // Part 2: tiny turn-chunking boundary buffers (allocated only when K > 1).
+            void* d_flop_leaf_utilities = nullptr;
+            void* d_turn_chance_reach = nullptr;
+            float* d_turn_chance_util = nullptr;
+            TurnChunkSpan* d_chunk_spans = nullptr;
             int* d_level_starts = nullptr;
             int* d_level_counts = nullptr;
             float* d_dcfr_coeffs = nullptr;   // [alpha_coef, strategy_coef]
@@ -244,6 +250,23 @@ class HipPCfrSolver : public PCfrSolver {
 
         int total_leaf_nodes = 0;
         std::vector<std::pair<int, int>> h_sd_levels; // {sd_start, sd_count} per level
+
+        // Part 2: 3-phase adaptive turn-chunked layout (active on single-GPU flop trees when K > 1).
+        struct TurnChunk {
+            std::vector<std::pair<int, int>> levels;    // {start_idx, count}
+            std::vector<std::pair<int, int>> sd_levels; // {sd_start, sd_count}
+            int leaf_count = 0;
+            int span_offset = 0;
+            int span_count = 0;
+        };
+        bool use_turn_chunking_ = false;
+        int flop_leaf_count_ = 0;
+        int max_chunk_leaf_count_ = 0;
+        int num_turn_chances_ = 0;
+        std::vector<std::pair<int, int>> h_flop_levels_;
+        std::vector<std::pair<int, int>> h_flop_sd_levels_;
+        std::vector<TurnChunk> turn_chunks_;
+        std::vector<TurnChunkSpan> h_chunk_spans_;
 
         std::vector<ShowdownPrecalc> h_showdowns;
         std::vector<GpuShowdownComb> h_showdown_combs;

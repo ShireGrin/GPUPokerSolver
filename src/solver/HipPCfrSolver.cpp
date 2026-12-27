@@ -146,8 +146,42 @@ HipPCfrSolver::HipPCfrSolver(
     }
     this->gpu_launch_options_ = gpu_launch_options;
 
-    // Build flat GPU state representations
-    buildGpuStates();
+    // Determine active GPU count and adaptive turn-chunk count K BEFORE
+    // building GPU states so the state layout matches the estimator's decision.
+    selectActiveDevices();
+    {
+        std::vector<size_t> free_bytes;
+        if (!device_buffers.empty()) {
+            size_t fb = 0, tb = 0;
+            if (hip_get_device_mem_info(device_buffers[0].device_id, &fb, &tb) && fb > 0) {
+                free_bytes.push_back(fb);
+            }
+        }
+        GpuVramEstimate pre_est = estimateGpuVramForTree(
+            tree,
+            (int)ranges[0].size(),
+            (int)ranges[1].size(),
+            (int)deck.getCards().size(),
+            (int)initial_board.size(),
+            this->precision_,
+            active_device_count,
+            free_bytes);
+        turn_chunk_decision_.k = pre_est.turn_chunk_k;
+        turn_chunk_decision_.unchunked_scratch_bytes = pre_est.unchunked_scratch_bytes;
+        turn_chunk_decision_.chunked_scratch_bytes = pre_est.chunked_scratch_bytes;
+        int envK = 1;
+        bool envAuto = true;
+        parseTurnChunkEnv(envK, envAuto);
+        turn_chunk_decision_.requested_auto = envAuto;
+    }
+
+    // Build flat GPU state representations (unchunked or 3-phase turn-chunked)
+    if (turn_chunk_decision_.k > 1 && initial_board.size() == 3 && active_device_count == 1) {
+        buildGpuStatesChunked(turn_chunk_decision_.k);
+    } else {
+        turn_chunk_decision_.k = 1;
+        buildGpuStates();
+    }
 
     // Prepare showdown indexes
     setupShowdowns();
@@ -359,10 +393,270 @@ void HipPCfrSolver::buildGpuStates() {
     h_locked.resize((total_trainable_size + 7) / 8, 0);
 }
 
+void HipPCfrSolver::buildGpuStatesChunked(int target_chunks) {
+    h_states.clear();
+    action_state_map.clear();
+    total_trainable_size = 0;
+    total_leaf_nodes = 0;
+    h_levels.clear();
+    use_turn_chunking_ = false;
+    flop_leaf_count_ = 0;
+    max_chunk_leaf_count_ = 0;
+    num_turn_chances_ = 0;
+    h_flop_levels_.clear();
+    h_flop_sd_levels_.clear();
+    turn_chunks_.clear();
+    h_chunk_spans_.clear();
+
+    struct TurnChanceEntry {
+        int flop_state_idx = -1;
+        int turn_chance_idx = 0;
+        std::shared_ptr<GameTreeNode> child_node;
+        std::vector<std::pair<int, int>> valid_children; // <card_idx, new_deal_id>
+    };
+    std::vector<TurnChanceEntry> turn_chances;
+
+    const int card_num = (int)deck.getCards().size();
+
+    // Helper to finalize a single BFS node in either Phase 0 (flop) or Phase 1 (chunk k).
+    auto processBfsQueue = [&](
+            std::queue<BFSNode>& q,
+            std::vector<std::pair<int, int>>& out_levels,
+            int& out_leaf_counter,
+            bool defer_flop_turn_chances) {
+        while (!q.empty()) {
+            int level_size = (int)q.size();
+            int level_start = q.front().my_state_idx;
+            out_levels.push_back({level_start, level_size});
+
+            for (int q_idx = 0; q_idx < level_size; ++q_idx) {
+                BFSNode current = q.front();
+                q.pop();
+
+                auto node = current.node;
+                int my_idx = current.my_state_idx;
+
+                GpuState state;
+                int node_type = (int)node->getType();
+                int player = -1;
+                int action_count = 0;
+                int turn_card = -1;
+                int river_card = -1;
+                state.deal_id = current.deal_id;
+                state.parent_idx = current.parent_idx;
+                state.action_idx_in_parent = current.action_idx;
+                state.trainable_offset = -1;
+                state.range_size = 0;
+                state.pot = (float)node->getPot();
+                state.child_start_idx = -1;
+
+                if (current.deal_id > 0 && current.deal_id <= card_num) {
+                    int turn_card_idx = current.deal_id - 1;
+                    turn_card = deck.getCards()[turn_card_idx].getCardInt();
+                } else if (current.deal_id > card_num) {
+                    int c_deal = current.deal_id - (1 + card_num);
+                    int turn_card_idx = c_deal / card_num;
+                    int river_card_idx = c_deal % card_num;
+                    turn_card = deck.getCards()[turn_card_idx].getCardInt();
+                    river_card = deck.getCards()[river_card_idx].getCardInt();
+                }
+
+                if (node->getType() == GameTreeNode::ACTION) {
+                    auto action_node = std::dynamic_pointer_cast<ActionNode>(node);
+                    player = action_node->getPlayer();
+                    action_count = (int)action_node->getChildrens().size();
+                    state.range_size = (int)ranges[player].size();
+
+                    state.trainable_offset = total_trainable_size;
+                    total_trainable_size += action_count * state.range_size;
+
+                    action_state_map[{action_node.get(), current.deal_id}] = my_idx;
+
+                    auto& children = action_node->getChildrens();
+                    if (!children.empty()) {
+                        state.child_start_idx = (int)h_states.size();
+                        for (size_t i = 0; i < children.size(); ++i) {
+                            int child_idx = (int)h_states.size();
+                            h_states.push_back(GpuState());
+                            q.push({children[i], current.deal_id, my_idx, (int)i, child_idx});
+                        }
+                    }
+                } else if (node->getType() == GameTreeNode::CHANCE) {
+                    auto chance_node = std::dynamic_pointer_cast<ChanceNode>(node);
+                    auto& chance_cards = chance_node->getCards();
+                    auto child = chance_node->getChildren();
+
+                    std::vector<std::pair<int, int>> valid_children;
+                    for (size_t c = 0; c < chance_cards.size(); ++c) {
+                        Card card = chance_cards[c];
+                        uint64_t card_long = Card::boardInt2long(card.getCardInt());
+
+                        uint64_t parent_board_long = initial_board_long;
+                        if (current.deal_id > 0 && current.deal_id <= card_num) {
+                            std::shared_ptr<ChanceNode> parent_chance = nullptr;
+                            auto p = current.node->getParent();
+                            while (p) {
+                                parent_chance = std::dynamic_pointer_cast<ChanceNode>(p);
+                                if (parent_chance) break;
+                                p = p->getParent();
+                            }
+                            if (!parent_chance) {
+                                throw std::runtime_error("Could not find Turn ChanceNode parent!");
+                            }
+                            int turn_c = current.deal_id - 1;
+                            Card tcard = parent_chance->getCards()[turn_c];
+                            parent_board_long |= Card::boardInt2long(tcard.getCardInt());
+                        }
+
+                        if (Card::boardsHasIntercept(card_long, parent_board_long)) continue;
+
+                        int new_deal_id = 0;
+                        if (current.deal_id == 0) {
+                            new_deal_id = (int)c + 1;
+                        } else if (current.deal_id > 0 && current.deal_id <= card_num) {
+                            int turn_card_idx = current.deal_id - 1;
+                            new_deal_id = card_num * turn_card_idx + (int)c + (1 + card_num);
+                        } else {
+                            throw std::runtime_error("deal_id out of range in buildGpuStatesChunked");
+                        }
+                        valid_children.push_back({(int)c, new_deal_id});
+                    }
+
+                    action_count = (int)valid_children.size();
+
+                    if (defer_flop_turn_chances && current.deal_id == 0) {
+                        TurnChanceEntry entry;
+                        entry.flop_state_idx = my_idx;
+                        entry.turn_chance_idx = (int)turn_chances.size();
+                        entry.child_node = child;
+                        entry.valid_children = std::move(valid_children);
+                        state.child_start_idx = entry.turn_chance_idx;
+                        turn_chances.push_back(std::move(entry));
+                    } else if (!valid_children.empty()) {
+                        state.child_start_idx = (int)h_states.size();
+                        for (size_t i = 0; i < valid_children.size(); ++i) {
+                            int child_idx = (int)h_states.size();
+                            h_states.push_back(GpuState());
+                            q.push({child, valid_children[i].second, my_idx, (int)i, child_idx});
+                        }
+                    }
+                } else if (node->getType() == GameTreeNode::TERMINAL) {
+                    auto terminal_node = std::dynamic_pointer_cast<TerminalNode>(node);
+                    auto payoffs = terminal_node->get_payoffs();
+                    if (payoffs[0] < 0) {
+                        player = 0;
+                        state.pot = (float)-payoffs[0];
+                    } else {
+                        player = 1;
+                        state.pot = (float)-payoffs[1];
+                    }
+                }
+
+                if (node_type == (int)GameTreeNode::TERMINAL || node_type == (int)GameTreeNode::SHOWDOWN) {
+                    state.child_start_idx = out_leaf_counter++;
+                }
+
+                uint32_t packed = 0;
+                packed |= (node_type & 0x3);
+                packed |= ((player + 1) & 0x3) << 2;
+                packed |= (action_count & 0xFF) << 4;
+                packed |= ((turn_card == -1 ? 127 : turn_card) & 0x7F) << 12;
+                packed |= ((river_card == -1 ? 127 : river_card) & 0x7F) << 19;
+                state.packed = packed;
+
+                h_states[my_idx] = state;
+            }
+        }
+    };
+
+    // Phase 0: Flop-only BFS (deal_id == 0), capturing flop->turn CHANCE nodes.
+    std::queue<BFSNode> q_flop;
+    h_states.push_back(GpuState());
+    q_flop.push({tree->getRoot(), 0, -1, 0, 0});
+    processBfsQueue(q_flop, h_flop_levels_, flop_leaf_count_, true);
+
+    if (turn_chances.empty()) {
+        // Degenerate flop tree with no turn transitions: fall back to unchunked.
+        turn_chunk_decision_.k = 1;
+        buildGpuStates();
+        return;
+    }
+
+    num_turn_chances_ = (int)turn_chances.size();
+    int max_valid_turns = 0;
+    for (const auto& tc : turn_chances) {
+        if ((int)tc.valid_children.size() > max_valid_turns) {
+            max_valid_turns = (int)tc.valid_children.size();
+        }
+    }
+    int K = std::max(1, std::min(target_chunks, std::max(1, max_valid_turns)));
+    if (K <= 1) {
+        turn_chunk_decision_.k = 1;
+        buildGpuStates();
+        return;
+    }
+    turn_chunk_decision_.k = K;
+    use_turn_chunking_ = true;
+
+    // Phase 1: Build K disjoint turn chunks; each chunk resets its local leaf
+    // counter to 0 so all K chunks reuse one Kx-smaller d_leaf_utilities buffer.
+    turn_chunks_.resize(K);
+    for (int k = 0; k < K; ++k) {
+        TurnChunk& chunk = turn_chunks_[k];
+        chunk.span_offset = (int)h_chunk_spans_.size();
+        std::queue<BFSNode> q_chunk;
+        int l0_offset = 0;
+
+        for (const auto& tc : turn_chances) {
+            int n_valid = (int)tc.valid_children.size();
+            int c_begin = (n_valid * k) / K;
+            int c_end = (n_valid * (k + 1)) / K;
+            int count = c_end - c_begin;
+            if (count <= 0) continue;
+
+            TurnChunkSpan span;
+            span.turn_chance_idx = tc.turn_chance_idx;
+            span.level0_offset = l0_offset;
+            span.count = count;
+            span.valid_turn_count = n_valid;
+            h_chunk_spans_.push_back(span);
+
+            for (int j = c_begin; j < c_end; ++j) {
+                int child_idx = (int)h_states.size();
+                h_states.push_back(GpuState());
+                q_chunk.push({tc.child_node, tc.valid_children[j].second, tc.flop_state_idx, j, child_idx});
+                ++l0_offset;
+            }
+        }
+        chunk.span_count = (int)h_chunk_spans_.size() - chunk.span_offset;
+        chunk.leaf_count = 0;
+        processBfsQueue(q_chunk, chunk.levels, chunk.leaf_count, false);
+        if (chunk.leaf_count > max_chunk_leaf_count_) {
+            max_chunk_leaf_count_ = chunk.leaf_count;
+        }
+    }
+
+    // Populate flat h_levels so max_level_size / VRAM accounting see exact
+    // chunked per-level dimensions automatically.
+    h_levels.clear();
+    for (const auto& lv : h_flop_levels_) h_levels.push_back(lv);
+    for (const auto& chunk : turn_chunks_) {
+        for (const auto& lv : chunk.levels) h_levels.push_back(lv);
+    }
+    num_levels = (int)h_levels.size();
+    total_leaf_nodes = std::max(flop_leaf_count_, max_chunk_leaf_count_);
+
+    h_locked.resize((total_trainable_size + 7) / 8, 0);
+}
+
 void HipPCfrSolver::setupShowdowns() {
     h_showdowns.clear();
     h_showdown_combs.clear();
     h_sd_levels.clear();
+    h_flop_sd_levels_.clear();
+    for (auto& chunk : turn_chunks_) {
+        chunk.sd_levels.clear();
+    }
 
     struct CacheEntry { int p_start, o_start, p_size, o_size; };
     std::unordered_map<uint64_t, CacheEntry> board_to_comb_starts;
@@ -441,6 +735,20 @@ void HipPCfrSolver::setupShowdowns() {
             }
         }
         h_sd_levels.push_back({sd_start, sd_count});
+    }
+
+    if (use_turn_chunking_) {
+        size_t cursor = 0;
+        h_flop_sd_levels_.reserve(h_flop_levels_.size());
+        for (size_t i = 0; i < h_flop_levels_.size() && cursor < h_sd_levels.size(); ++i, ++cursor) {
+            h_flop_sd_levels_.push_back(h_sd_levels[cursor]);
+        }
+        for (auto& chunk : turn_chunks_) {
+            chunk.sd_levels.reserve(chunk.levels.size());
+            for (size_t i = 0; i < chunk.levels.size() && cursor < h_sd_levels.size(); ++i, ++cursor) {
+                chunk.sd_levels.push_back(h_sd_levels[cursor]);
+            }
+        }
     }
 }
 
@@ -678,7 +986,7 @@ static size_t exactSliceBytes(
 
     return (size_t)std::max((uint64_t)1, local_state_count) * sizeof(GpuState)
         + local_train_bytes + local_cum_bytes + local_locked_bytes
-        + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+        + 2 * std::max(reach_bytes, util_bytes) + leaf_bytes
         + (d == 0 ? gpuBufferBytes(precision.reach, total_node_data_size) : 0)
         + (size_t)local_showdowns * sizeof(ShowdownPrecalc)
         + showdown_comb_count * sizeof(GpuShowdownComb)
@@ -1097,6 +1405,30 @@ void HipPCfrSolver::allocateDeviceMemory() {
         if (dev.d_scratch_b) hip_memset_device(dev.d_scratch_b, 0, scratch_bytes, device_id);
         if (dev.d_leaf_utilities) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, device_id);
 
+        if (d == 0 && use_turn_chunking_) {
+            size_t flop_leaf_bytes = gpuBufferBytes(
+                precision_.leaf_utilities,
+                (size_t)std::max(1, flop_leaf_count_) * (size_t)total_node_data_size);
+            size_t tc_reach_bytes = gpuBufferBytes(
+                precision_.reach,
+                (size_t)std::max(1, num_turn_chances_) * (size_t)total_node_data_size);
+            size_t tc_util_bytes =
+                (size_t)std::max(1, num_turn_chances_) * (size_t)total_node_data_size * sizeof(float);
+            dev.d_flop_leaf_utilities = hip_allocate_device(flop_leaf_bytes, device_id);
+            dev.d_turn_chance_reach = hip_allocate_device(tc_reach_bytes, device_id);
+            dev.d_turn_chance_util = (float*)hip_allocate_device(tc_util_bytes, device_id);
+            if (dev.d_flop_leaf_utilities) hip_memset_device(dev.d_flop_leaf_utilities, 0, flop_leaf_bytes, device_id);
+            if (dev.d_turn_chance_reach) hip_memset_device(dev.d_turn_chance_reach, 0, tc_reach_bytes, device_id);
+            if (dev.d_turn_chance_util) hip_memset_device(dev.d_turn_chance_util, 0, tc_util_bytes, device_id);
+            if (!h_chunk_spans_.empty()) {
+                size_t spans_bytes = h_chunk_spans_.size() * sizeof(TurnChunkSpan);
+                dev.d_chunk_spans = (TurnChunkSpan*)hip_allocate_device(spans_bytes, device_id);
+                if (dev.d_chunk_spans) {
+                    hip_copy_to_device(dev.d_chunk_spans, h_chunk_spans_.data(), spans_bytes, device_id);
+                }
+            }
+        }
+
         if (d == 0) {
             size_t root_bytes = gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
             dev.d_root_reach_probs = hip_allocate_device(root_bytes, device_id);
@@ -1161,7 +1493,7 @@ void HipPCfrSolver::allocateDeviceMemory() {
             hip_get_device_info(dev.device_id, dname, sizeof(dname), darch, sizeof(darch), &dvram);
             size_t slice_bytes = (size_t)slab_count * sizeof(GpuState)
                 + local_train_bytes + local_cum_bytes + local_locked_bytes
-                + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+                + 2 * scratch_bytes + leaf_bytes
                 + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
                 + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
                 + h_showdown_combs.size() * sizeof(GpuShowdownComb)
@@ -1212,6 +1544,10 @@ void HipPCfrSolver::freeDeviceMemory() {
         if (dev.d_scratch_b) { hip_free_device(dev.d_scratch_b, device_id); dev.d_scratch_b = nullptr; }
         if (dev.d_root_reach_probs) { hip_free_device(dev.d_root_reach_probs, device_id); dev.d_root_reach_probs = nullptr; }
         if (dev.d_leaf_utilities) { hip_free_device(dev.d_leaf_utilities, device_id); dev.d_leaf_utilities = nullptr; }
+        if (dev.d_flop_leaf_utilities) { hip_free_device(dev.d_flop_leaf_utilities, device_id); dev.d_flop_leaf_utilities = nullptr; }
+        if (dev.d_turn_chance_reach) { hip_free_device(dev.d_turn_chance_reach, device_id); dev.d_turn_chance_reach = nullptr; }
+        if (dev.d_turn_chance_util) { hip_free_device(dev.d_turn_chance_util, device_id); dev.d_turn_chance_util = nullptr; }
+        if (dev.d_chunk_spans) { hip_free_device(dev.d_chunk_spans, device_id); dev.d_chunk_spans = nullptr; }
         if (dev.d_locked) { hip_free_device(dev.d_locked, device_id); dev.d_locked = nullptr; }
 
         if (dev.d_showdowns) { hip_free_device(dev.d_showdowns, device_id); dev.d_showdowns = nullptr; }
@@ -1383,70 +1719,229 @@ void HipPCfrSolver::train() {
 
         hipStreamBeginCapture(dev.stream, hipStreamCaptureModeGlobal);
 
-        // 0. memset leaf utilities (utilities_in/out alias reach buffers, so
-        // they are zeroed after the forward pass and before the backward pass).
-        hipMemsetAsync(dev.d_leaf_utilities, 0, gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size), dev.stream);
+        if (use_turn_chunking_) {
+            size_t flop_leaf_bytes = gpuBufferBytes(
+                precision_.leaf_utilities,
+                (size_t)std::max(1, flop_leaf_count_) * (size_t)total_node_data_size);
+            size_t tc_reach_bytes = gpuBufferBytes(
+                precision_.reach,
+                (size_t)std::max(1, num_turn_chances_) * (size_t)total_node_data_size);
+            size_t tc_util_bytes =
+                (size_t)std::max(1, num_turn_chances_) * (size_t)total_node_data_size * sizeof(float);
 
-        // Restore root reach probabilities for Level 0
-        hipMemcpyAsync(dev.d_reach_probs_in, dev.d_root_reach_probs, gpuBufferBytes(precision_.reach, root_reach_probs.size()), hipMemcpyDeviceToDevice, dev.stream);
+            // 0. Zero flop boundary buffers and restore root reach
+            hipMemsetAsync(dev.d_flop_leaf_utilities, 0, flop_leaf_bytes, dev.stream);
+            hipMemsetAsync(dev.d_turn_chance_reach, 0, tc_reach_bytes, dev.stream);
+            hipMemsetAsync(dev.d_turn_chance_util, 0, tc_util_bytes, dev.stream);
+            hipMemcpyAsync(dev.d_reach_probs_in, dev.d_root_reach_probs,
+                           gpuBufferBytes(precision_.reach, root_reach_probs.size()),
+                           hipMemcpyDeviceToDevice, dev.stream);
 
-        void* current_reach = dev.d_reach_probs_in;
-        void* next_reach = dev.d_reach_probs_out;
+            // Phase 0: Flop-only forward pass (deal_id == 0)
+            void* current_reach = dev.d_reach_probs_in;
+            void* next_reach = dev.d_reach_probs_out;
+            const int n_flop_levels = (int)h_flop_levels_.size();
+            for (int L = 0; L < n_flop_levels; ++L) {
+                int next_level_start = (L + 1 < n_flop_levels) ? h_flop_levels_[L + 1].first : (int)h_states.size();
+                hip_launch_forward_pass_ex(
+                    dev.d_states, (int)h_states.size(), h_flop_levels_[L].first, h_flop_levels_[L].second, next_level_start,
+                    dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked,
+                    dev.d_turn_chance_reach, dev.stream);
 
-        // 1. Forward Pass & Leaves (top-down)
-        for (int L = 0; L < num_levels; ++L) {
-            int next_level_start = (L + 1 < num_levels) ? h_levels[L+1].first : h_states.size();
-            
-            hip_launch_forward_pass(
-                dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second, next_level_start,
-                dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
-                ranges[0].size(), ranges[1].size(),
-                precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
-                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked,
-                dev.stream);
+                if (L < (int)h_flop_sd_levels_.size() && h_flop_sd_levels_[L].second > 0) {
+                    hip_launch_showdown_pass(
+                        dev.d_states, h_flop_sd_levels_[L].second,
+                        dev.d_showdowns + h_flop_sd_levels_[L].first, dev.d_showdown_combs,
+                        current_reach, dev.d_flop_leaf_utilities,
+                        (int)ranges[0].size(), (int)ranges[1].size(),
+                        win_payoff, lose_payoff, h_flop_levels_[L].first,
+                        precision_.reach, precision_.leaf_utilities, dev.stream);
+                }
 
-            int sd_start = h_sd_levels[L].first;
-            int sd_count = h_sd_levels[L].second;
-            if (sd_count > 0) {
-                hip_launch_showdown_pass(
-                    dev.d_states, sd_count, dev.d_showdowns + sd_start, dev.d_showdown_combs,
-                    current_reach, dev.d_leaf_utilities,
-                    ranges[0].size(), ranges[1].size(),
-                    win_payoff, lose_payoff, h_levels[L].first, precision_.reach, precision_.leaf_utilities, dev.stream);
+                hip_launch_terminal_pass(
+                    dev.d_states, (int)h_states.size(), h_flop_levels_[L].second, h_flop_levels_[L].first,
+                    current_reach, dev.d_flop_leaf_utilities,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1,
+                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map,
+                    precision_.reach, precision_.leaf_utilities, dev.stream);
+
+                std::swap(current_reach, next_reach);
             }
 
-            hip_launch_terminal_pass(
-                dev.d_states, h_states.size(), h_levels[L].second, h_levels[L].first,
-                current_reach, dev.d_leaf_utilities,
-                ranges[0].size(), ranges[1].size(),
-                dev.d_range_cards_0, dev.d_range_cards_1,
-                dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.reach, precision_.leaf_utilities, dev.stream);
+            // Phase 1: K disjoint turn chunks reusing d_scratch_a/b and d_leaf_utilities
+            for (size_t k = 0; k < turn_chunks_.size(); ++k) {
+                const TurnChunk& chunk = turn_chunks_[k];
+                if (chunk.levels.empty() || chunk.span_count <= 0) continue;
 
-            std::swap(current_reach, next_reach);
-        }
+                size_t chunk_leaf_bytes = gpuBufferBytes(
+                    precision_.leaf_utilities,
+                    (size_t)std::max(1, chunk.leaf_count) * (size_t)total_node_data_size);
+                hipMemsetAsync(dev.d_leaf_utilities, 0, chunk_leaf_bytes, dev.stream);
 
-        // Forward pass finished: reach buffers are no longer needed. Zero the
-        // aliased utility ping-pong buffers before the backward pass.
-        hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
-        hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
+                // Seed chunk Level 0 reach from d_turn_chance_reach
+                hip_launch_seed_turn_chunk_reach(
+                    dev.d_states, chunk.levels[0].first,
+                    dev.d_chunk_spans + chunk.span_offset, chunk.span_count,
+                    dev.d_turn_chance_reach, dev.d_reach_probs_in,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1,
+                    precision_.reach, dev.stream);
 
-        // 3. Backward Pass per level (bottom-up)
-        void* current_util = dev.d_utilities_in;
-        void* next_util = dev.d_utilities_out;
+                current_reach = dev.d_reach_probs_in;
+                next_reach = dev.d_reach_probs_out;
+                const int n_chunk_levels = (int)chunk.levels.size();
+                for (int L = 0; L < n_chunk_levels; ++L) {
+                    int next_level_start = (L + 1 < n_chunk_levels) ? chunk.levels[L + 1].first : (int)h_states.size();
+                    hip_launch_forward_pass(
+                        dev.d_states, (int)h_states.size(), chunk.levels[L].first, chunk.levels[L].second, next_level_start,
+                        dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
+                        (int)ranges[0].size(), (int)ranges[1].size(),
+                        precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                        dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked,
+                        dev.stream);
 
-        for (int L = num_levels - 1; L >= 0; --L) {
-            int next_level_start = (L + 1 < num_levels) ? h_levels[L+1].first : h_states.size();
-            hip_launch_backward_pass(
-                dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second,
-                dev.d_regrets, dev.d_cum_strategies,
-                nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start,
-                ranges[0].size(), ranges[1].size(),
-                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs,
-                precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
-                precision_.utilities, precision_.leaf_utilities, dev.d_locked,
-                dev.stream);
-            
-            std::swap(current_util, next_util);
+                    if (L < (int)chunk.sd_levels.size() && chunk.sd_levels[L].second > 0) {
+                        hip_launch_showdown_pass(
+                            dev.d_states, chunk.sd_levels[L].second,
+                            dev.d_showdowns + chunk.sd_levels[L].first, dev.d_showdown_combs,
+                            current_reach, dev.d_leaf_utilities,
+                            (int)ranges[0].size(), (int)ranges[1].size(),
+                            win_payoff, lose_payoff, chunk.levels[L].first,
+                            precision_.reach, precision_.leaf_utilities, dev.stream);
+                    }
+
+                    hip_launch_terminal_pass(
+                        dev.d_states, (int)h_states.size(), chunk.levels[L].second, chunk.levels[L].first,
+                        current_reach, dev.d_leaf_utilities,
+                        (int)ranges[0].size(), (int)ranges[1].size(),
+                        dev.d_range_cards_0, dev.d_range_cards_1,
+                        dev.d_p0_to_p1_map, dev.d_p1_to_p0_map,
+                        precision_.reach, precision_.leaf_utilities, dev.stream);
+
+                    std::swap(current_reach, next_reach);
+                }
+
+                // Zero aliased utility ping-pong buffers before chunk backward pass
+                hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
+                hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
+
+                void* current_util = dev.d_utilities_in;
+                void* next_util = dev.d_utilities_out;
+                for (int L = n_chunk_levels - 1; L >= 0; --L) {
+                    int next_level_start = (L + 1 < n_chunk_levels) ? chunk.levels[L + 1].first : (int)h_states.size();
+                    hip_launch_backward_pass(
+                        dev.d_states, (int)h_states.size(), chunk.levels[L].first, chunk.levels[L].second,
+                        dev.d_regrets, dev.d_cum_strategies,
+                        nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start,
+                        (int)ranges[0].size(), (int)ranges[1].size(),
+                        dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs,
+                        precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                        precision_.utilities, precision_.leaf_utilities, dev.d_locked,
+                        dev.stream);
+
+                    std::swap(current_util, next_util);
+                }
+
+                // Accumulate chunk Level 0 utilities into FP32 d_turn_chance_util
+                hip_launch_accum_turn_chunk_util(
+                    dev.d_states, chunk.levels[0].first,
+                    dev.d_chunk_spans + chunk.span_offset, chunk.span_count,
+                    dev.d_leaf_utilities, current_util, dev.d_turn_chance_util,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1,
+                    precision_.utilities, precision_.leaf_utilities, dev.stream);
+            }
+
+            // Phase 2: Flop-only backward pass reading summed CHANCE utilities from d_turn_chance_util
+            hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
+            hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
+            void* current_util = dev.d_utilities_in;
+            void* next_util = dev.d_utilities_out;
+            for (int L = n_flop_levels - 1; L >= 0; --L) {
+                int next_level_start = (L + 1 < n_flop_levels) ? h_flop_levels_[L + 1].first : (int)h_states.size();
+                hip_launch_backward_pass_ex(
+                    dev.d_states, (int)h_states.size(), h_flop_levels_[L].first, h_flop_levels_[L].second,
+                    dev.d_regrets, dev.d_cum_strategies,
+                    nullptr, dev.d_flop_leaf_utilities, current_util, next_util, next_level_start,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs,
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                    precision_.utilities, precision_.leaf_utilities, dev.d_locked,
+                    dev.d_turn_chance_util, dev.stream);
+
+                std::swap(current_util, next_util);
+            }
+        } else {
+            // Unchunked single-pass execution (Turn/River or K == 1 Flop trees)
+            // 0. memset leaf utilities (utilities_in/out alias reach buffers, so
+            // they are zeroed after the forward pass and before the backward pass).
+            hipMemsetAsync(dev.d_leaf_utilities, 0, gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size), dev.stream);
+
+            // Restore root reach probabilities for Level 0
+            hipMemcpyAsync(dev.d_reach_probs_in, dev.d_root_reach_probs, gpuBufferBytes(precision_.reach, root_reach_probs.size()), hipMemcpyDeviceToDevice, dev.stream);
+
+            void* current_reach = dev.d_reach_probs_in;
+            void* next_reach = dev.d_reach_probs_out;
+
+            // 1. Forward Pass & Leaves (top-down)
+            for (int L = 0; L < num_levels; ++L) {
+                int next_level_start = (L + 1 < num_levels) ? h_levels[L+1].first : h_states.size();
+                
+                hip_launch_forward_pass(
+                    dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second, next_level_start,
+                    dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
+                    ranges[0].size(), ranges[1].size(),
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked,
+                    dev.stream);
+
+                int sd_start = h_sd_levels[L].first;
+                int sd_count = h_sd_levels[L].second;
+                if (sd_count > 0) {
+                    hip_launch_showdown_pass(
+                        dev.d_states, sd_count, dev.d_showdowns + sd_start, dev.d_showdown_combs,
+                        current_reach, dev.d_leaf_utilities,
+                        ranges[0].size(), ranges[1].size(),
+                        win_payoff, lose_payoff, h_levels[L].first, precision_.reach, precision_.leaf_utilities, dev.stream);
+                }
+
+                hip_launch_terminal_pass(
+                    dev.d_states, h_states.size(), h_levels[L].second, h_levels[L].first,
+                    current_reach, dev.d_leaf_utilities,
+                    ranges[0].size(), ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1,
+                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.reach, precision_.leaf_utilities, dev.stream);
+
+                std::swap(current_reach, next_reach);
+            }
+
+            // Forward pass finished: reach buffers are no longer needed. Zero the
+            // aliased utility ping-pong buffers before the backward pass.
+            hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
+            hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
+
+            // 3. Backward Pass per level (bottom-up)
+            void* current_util = dev.d_utilities_in;
+            void* next_util = dev.d_utilities_out;
+
+            for (int L = num_levels - 1; L >= 0; --L) {
+                int next_level_start = (L + 1 < num_levels) ? h_levels[L+1].first : h_states.size();
+                hip_launch_backward_pass(
+                    dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second,
+                    dev.d_regrets, dev.d_cum_strategies,
+                    nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start,
+                    ranges[0].size(), ranges[1].size(),
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs,
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                    precision_.utilities, precision_.leaf_utilities, dev.d_locked,
+                    dev.stream);
+                
+                std::swap(current_util, next_util);
+            }
         }
 
         hipStreamEndCapture(dev.stream, &dev.graph);
@@ -2121,8 +2616,8 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVram() const {
     est.locked_bytes = (size_t)std::max(1, (total_trainable_size + 7) / 8);
     size_t reach_level_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size);
     size_t util_level_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
-    size_t unchunked_scratch = std::max(reach_level_bytes, util_level_bytes) * 2;
-    est.reach_bytes = unchunked_scratch + gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
+    size_t pingpong_scratch = std::max(reach_level_bytes, util_level_bytes) * 2;
+    est.reach_bytes = pingpong_scratch + gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
     est.utilities_bytes = 0;
     est.leaf_utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
     est.showdown_bytes = h_showdowns.size() * sizeof(ShowdownPrecalc)
@@ -2131,12 +2626,9 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVram() const {
     est.total_bytes = est.states_bytes + est.regrets_bytes + est.cum_strategies_bytes + est.locked_bytes
         + est.reach_bytes + est.utilities_bytes + est.leaf_utilities_bytes
         + est.showdown_bytes + est.map_bytes;
-    est.unchunked_scratch_bytes = unchunked_scratch;
     est.turn_chunk_k = turn_chunk_decision_.k;
-    est.chunked_scratch_bytes = turn_chunk_decision_.chunked_scratch_bytes;
-    if (est.chunked_scratch_bytes < unchunked_scratch && unchunked_scratch >= est.chunked_scratch_bytes) {
-        est.total_bytes = est.total_bytes - unchunked_scratch + est.chunked_scratch_bytes;
-    }
+    est.unchunked_scratch_bytes = turn_chunk_decision_.unchunked_scratch_bytes;
+    est.chunked_scratch_bytes = pingpong_scratch + est.leaf_utilities_bytes;
 
     est.active_device_count = std::max(1, active_device_count);
     if (est.active_device_count > 1) {
@@ -2286,20 +2778,19 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
     est.regrets_bytes = gpuBufferBytes(precision.trainable_regrets, (size_t)total_trainable);
     est.cum_strategies_bytes = gpuBufferBytes(precision.trainable_cum, (size_t)total_trainable);
     est.locked_bytes = (size_t)std::max<size_t>(1, (total_trainable + 7) / 8);
-    // Part 1: reach and utility ping-pong buffers are aliased onto one shared pair.
+    // Part 1 + Part 2: reach/utility ping-pong buffers are aliased onto one
+    // shared pair, and BOTH ping-pong scratch AND leaf_utilities shrink by Kx
+    // under 3-phase turn chunking.
     size_t reach_level_bytes = gpuBufferBytes(precision.reach, (size_t)max_level_size * (size_t)total_node_data_size);
     size_t util_level_bytes = gpuBufferBytes(precision.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
-    const size_t unchunked_scratch = std::max(reach_level_bytes, util_level_bytes) * 2;
-    est.reach_bytes = unchunked_scratch
-        + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
+    const size_t unchunked_pingpong = std::max(reach_level_bytes, util_level_bytes) * 2;
+    const size_t unchunked_leaf = gpuBufferBytes(precision.leaf_utilities, (size_t)total_leaves * (size_t)total_node_data_size);
+    const size_t unchunked_scratch = unchunked_pingpong + unchunked_leaf;
+    const size_t root_reach_bytes = gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
     est.utilities_bytes = 0;
-    est.leaf_utilities_bytes = gpuBufferBytes(precision.leaf_utilities, (size_t)total_leaves * (size_t)total_node_data_size);
     est.showdown_bytes = (size_t)total_showdowns * sizeof(ShowdownPrecalc)
         + (size_t)showdown_comb_estimate * sizeof(GpuShowdownComb);
     est.map_bytes = (size_t)total_node_data_size * (sizeof(GpuRangeCard) + sizeof(int));
-    est.total_bytes = est.states_bytes + est.regrets_bytes + est.cum_strategies_bytes + est.locked_bytes
-        + est.reach_bytes + est.utilities_bytes + est.leaf_utilities_bytes
-        + est.showdown_bytes + est.map_bytes;
 
     est.active_device_count = std::max(1, active_device_count);
     size_t cap95_bytes = 0;
@@ -2312,18 +2803,21 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
         }
     }
     const size_t persistent_bytes = est.states_bytes + est.regrets_bytes + est.cum_strategies_bytes
-        + est.locked_bytes + est.leaf_utilities_bytes + est.showdown_bytes + est.map_bytes
-        + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
-    const bool is_flop_tree = (initial_board_size <= 3);
-    est.turn_chunk_k = chooseAdaptiveTurnChunkK(
+        + est.locked_bytes + est.showdown_bytes + est.map_bytes + root_reach_bytes;
+    const bool is_flop_tree = (initial_board_size == 3);
+    AdaptiveTurnChunkDecision dec = chooseAdaptiveTurnChunkK(
         persistent_bytes,
         unchunked_scratch,
         cap95_bytes,
         is_flop_tree,
-        est.active_device_count).k;
+        est.active_device_count);
+    est.turn_chunk_k = dec.k;
     est.unchunked_scratch_bytes = unchunked_scratch;
-    est.chunked_scratch_bytes = ceilDivSize(unchunked_scratch, (size_t)std::max(1, est.turn_chunk_k));
-    est.reach_bytes = est.chunked_scratch_bytes + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
+    const size_t chunked_pingpong = ceilDivSize(unchunked_pingpong, (size_t)std::max(1, est.turn_chunk_k));
+    const size_t chunked_leaf = ceilDivSize(unchunked_leaf, (size_t)std::max(1, est.turn_chunk_k));
+    est.chunked_scratch_bytes = chunked_pingpong + chunked_leaf;
+    est.reach_bytes = chunked_pingpong + root_reach_bytes;
+    est.leaf_utilities_bytes = chunked_leaf;
     est.total_bytes = persistent_bytes + est.chunked_scratch_bytes;
     if (est.active_device_count > 1 && num_levels >= est.active_device_count) {
         LevelPartitionInput in;
@@ -2358,14 +2852,6 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
 void HipPCfrSolver::printExpectedVramUsage() {
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
-    // Runtime adaptive K selection is performed before allocation so the
-    // estimator and allocator share one decision.
-    size_t free_probe = 0, total_probe = 0;
-    size_t cap95_probe = 0;
-    if (hipMemGetInfo(&free_probe, &total_probe) == hipSuccess) {
-        cap95_probe = (size_t)((double)free_probe * 0.95);
-    }
-
     // 1. Calculate bytes for each discrete allocation (per-family formats)
     size_t states_bytes = h_states.size() * sizeof(GpuState);
     size_t regrets_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)total_trainable_size);
@@ -2377,34 +2863,22 @@ void HipPCfrSolver::printExpectedVramUsage() {
         if (pair.second > max_level_size) max_level_size = pair.second;
     }
     
-    // Part 1: reach and utility ping-pong buffers are aliased onto two shared
-    // scratch allocations sized max(reach_bytes, util_bytes).
+    // Part 1 + Part 2: h_levels and total_leaf_nodes already reflect actual
+    // allocated chunked dimensions when use_turn_chunking_ is active.
     size_t root_reach_probs_bytes = gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
     size_t reach_level_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size);
     size_t util_level_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
     size_t scratch_bytes = std::max(reach_level_bytes, util_level_bytes) * 2;
     size_t reach_probs_bytes = scratch_bytes + root_reach_probs_bytes;
 
-    const size_t persistent_probe = states_bytes + regrets_bytes + cum_strategies_bytes + locked_bytes
-        + gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size)
-        + h_showdowns.size() * sizeof(ShowdownPrecalc)
-        + h_showdown_combs.size() * sizeof(GpuShowdownComb)
-        + (size_t)total_node_data_size * (sizeof(GpuRangeCard) + sizeof(int))
-        + root_reach_probs_bytes;
-    const bool is_flop_tree = (initial_board.size() <= 3);
-    turn_chunk_decision_ = chooseAdaptiveTurnChunkK(
-        persistent_probe,
-        scratch_bytes,
-        cap95_probe,
-        is_flop_tree,
-        active_device_count);
-    if (turn_chunk_decision_.chunked_scratch_bytes < scratch_bytes) {
-        scratch_bytes = turn_chunk_decision_.chunked_scratch_bytes;
-        reach_probs_bytes = scratch_bytes + root_reach_probs_bytes;
-    }
-    
-    // leaf utilities
+    // leaf utilities (already chunk-sized when use_turn_chunking_ is true)
     size_t utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
+    if (use_turn_chunking_) {
+        utilities_bytes += gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, flop_leaf_count_) * (size_t)total_node_data_size);
+        utilities_bytes += gpuBufferBytes(precision_.reach, (size_t)std::max(1, num_turn_chances_) * (size_t)total_node_data_size);
+        utilities_bytes += (size_t)std::max(1, num_turn_chances_) * (size_t)total_node_data_size * sizeof(float);
+    }
+    turn_chunk_decision_.chunked_scratch_bytes = scratch_bytes + utilities_bytes;
 
     size_t showdowns_bytes = h_showdowns.size() * sizeof(ShowdownPrecalc);
     size_t showdown_combs_bytes = h_showdown_combs.size() * sizeof(GpuShowdownComb);
