@@ -250,6 +250,7 @@ inline bool gpuParsePrecisionPreset(const std::string& name, GpuPrecisionPreset*
 // independent format (e.g. 8-bit reach, 16-bit utilities) without touching the
 // allocation/copy call sites.
 struct GpuPrecisionConfig {
+    GpuPrecisionPreset preset = GpuPrecisionPreset::FP32;  // active named preset
     GpuStorageFormat trainable_regrets = GPU_STORAGE_FP32;  // regrets buffer
     GpuStorageFormat trainable_cum     = GPU_STORAGE_FP32;  // cumulative strategy buffer
     GpuStorageFormat reach             = GPU_STORAGE_FP32;  // reach-probability buffers
@@ -260,6 +261,7 @@ struct GpuPrecisionConfig {
     // FP32 path is byte-for-byte identical to the previous behaviour.
     static GpuPrecisionConfig fromFp16Toggle(bool use_fp16) {
         GpuPrecisionConfig cfg;
+        cfg.preset = use_fp16 ? GpuPrecisionPreset::FP16 : GpuPrecisionPreset::FP32;
         GpuStorageFormat fmt = use_fp16 ? GPU_STORAGE_FP16 : GPU_STORAGE_FP32;
         cfg.trainable_regrets = fmt;
         cfg.trainable_cum = fmt;
@@ -272,6 +274,7 @@ struct GpuPrecisionConfig {
     // Build a config from a named preset.
     static GpuPrecisionConfig fromPreset(GpuPrecisionPreset preset) {
         GpuPrecisionConfig cfg;
+        cfg.preset = preset;
         switch (preset) {
             case GpuPrecisionPreset::BF16:
                 cfg.trainable_regrets = GPU_STORAGE_BF16;

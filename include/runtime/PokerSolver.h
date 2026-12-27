@@ -12,6 +12,7 @@
 #include "include/solver/CfrSolver.h"
 #include "include/solver/PCfrSolver.h"
 #include "include/solver/GpuLaunchOptions.h"
+#include "include/solver/GpuPrecision.h"
 #ifdef USE_GPU_HIP
 #include "include/solver/HipPCfrSolver.h"
 #include "include/globals.h"
@@ -74,7 +75,9 @@ public:
             int use_halffloats,
             int threads,
             SolverEngine solverEngine,
-            GpuLaunchOptions gpu_launch_options = {}
+            GpuLaunchOptions gpu_launch_options = {},
+            GpuPrecisionConfig gpu_precision_config = GpuPrecisionConfig::fromFp16Toggle(false),
+            bool gpu_precision_config_set = false
     );
 
 };

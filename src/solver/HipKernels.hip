@@ -728,6 +728,86 @@ __global__ void backward_pass_kernel(
 
 
 // ----------------------------------------------------------------------------
+// HOST RUNTIME HELPERS (extern C ABI declared in HipSymbols.h)
+// ----------------------------------------------------------------------------
+
+extern "C" {
+
+bool hip_initialize_device(int device) {
+    hipError_t err = hipSetDevice(device);
+    return err == hipSuccess;
+}
+
+int hip_get_device_count() {
+    int count = 0;
+    hipError_t err = hipGetDeviceCount(&count);
+    if (err != hipSuccess) return -1;
+    return count;
+}
+
+bool hip_get_device_info(int device_index, char* name, size_t name_len,
+                         char* gcn_arch, size_t arch_len, size_t* vram_bytes) {
+    hipDeviceProp_t prop;
+    if (hipGetDeviceProperties(&prop, device_index) != hipSuccess) return false;
+    if (name && name_len > 0) {
+        snprintf(name, name_len, "%s", prop.name);
+    }
+    if (gcn_arch && arch_len > 0) {
+        snprintf(gcn_arch, arch_len, "%s", prop.gcnArchName);
+    }
+    if (vram_bytes) {
+        *vram_bytes = (size_t)prop.totalGlobalMem;
+    }
+    return true;
+}
+
+void* hip_allocate_device(size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return nullptr;
+    void* ptr = nullptr;
+    if (hipMalloc(&ptr, size) != hipSuccess) return nullptr;
+    return ptr;
+}
+
+void hip_free_device(void* ptr, int device) {
+    if (!ptr) return;
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipFree(ptr);
+}
+
+void hip_copy_to_device(void* dst, const void* src, size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipMemcpy(dst, src, size, hipMemcpyHostToDevice);
+}
+
+void hip_copy_to_host(void* dst, const void* src, size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipMemcpy(dst, src, size, hipMemcpyDeviceToHost);
+}
+
+void hip_memset_device(void* ptr, int value, size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipMemset(ptr, value, size);
+}
+
+void hip_sync_stream(hipStream_t stream, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipStreamSynchronize(stream);
+}
+
+void* hip_allocate_pinned_host(size_t size) {
+    void* ptr = nullptr;
+    if (hipHostMalloc(&ptr, size, hipHostMallocDefault) != hipSuccess) return nullptr;
+    return ptr;
+}
+
+void hip_free_pinned_host(void* ptr) {
+    if (ptr) (void)hipHostFree(ptr);
+}
+
+}
+
+
+// ----------------------------------------------------------------------------
 
 // SUPPORTED TUPLE DISPATCH
 //
