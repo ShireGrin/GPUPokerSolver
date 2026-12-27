@@ -40,7 +40,9 @@ public:
 
     // `host` is an interface address ("127.0.0.1" by default); `port` 0 asks
     // the kernel for an ephemeral port (query it via boundPort()).
-    SolverHttpServer(std::string host, int port);
+    SolverHttpServer(std::string host, int port,
+                     std::string mode = "holdem",
+                     std::string resource_dir = "./resources");
     ~SolverHttpServer();
 
     SolverHttpServer(const SolverHttpServer&) = delete;
@@ -56,6 +58,11 @@ public:
     // Blocking accept loop; runs until stop() is requested. Call after start()
     // from a dedicated thread or the process main thread.
     void run();
+
+    // Async-signal-safe stop request: only flips an atomic flag so it can be
+    // called from a POSIX signal handler. The accept loop polls with a short
+    // timeout and returns; call stop() afterwards for full cleanup.
+    void requestStop() { stop_requested_.store(true); }
 
     int boundPort() const { return bound_port_; }
     const std::string& lastError() const { return last_error_; }
@@ -110,7 +117,10 @@ private:
     int port_;
     int bound_port_ = -1;
     int listen_fd_ = -1;
+    std::string mode_;
+    std::string resource_dir_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> stop_requested_{false};
     std::string last_error_;
 
     // Session state (all guarded by mutex_).

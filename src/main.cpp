@@ -19,7 +19,8 @@ SolverHttpServer* g_active_server = nullptr;
 void handleServerSignal(int) {
     g_server_should_stop.store(true);
     if (g_active_server != nullptr) {
-        g_active_server->stop();
+        // Only flip a lock-free flag; stop() is not async-signal-safe.
+        g_active_server->requestStop();
     }
 }
 }
@@ -108,7 +109,7 @@ int main(int argc, char *argv[])
 
     if(server_mode) {
         QCoreApplication app(argc, argv);
-        SolverHttpServer server(bind_host, port);
+        SolverHttpServer server(bind_host, port, mode, resource_dir);
         g_active_server = &server;
         std::signal(SIGINT, handleServerSignal);
         std::signal(SIGTERM, handleServerSignal);

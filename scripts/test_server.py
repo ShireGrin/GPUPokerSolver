@@ -6,9 +6,10 @@ Uses only the Python standard library. Starts the solver binary with
   GET  /health
   POST /tree/build
   POST /tree/estimate
-  POST /solve/start
+  POST /solve/lock
+  POST /solve/start (202 Accepted)
   GET  /solve/status
-  GET  /solve/node
+  GET  /solve/node?node_id=root&cards=...
 
 Defaults to a tiny river spot with the CPU PCfr engine so the test finishes
 quickly and does not require GPU/HIP hardware.
@@ -105,6 +106,8 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
             "range_ip": TINY_RANGE_IP,
             "initial_round": 3,
             "engine": engine,
+            "pot": 10.0,
+            "effective_stack": 90.0,
         }
         status, body = http_json(base_url + "/tree/build", "POST", build_payload)
         assert_eq(status, 200, "/tree/build HTTP status")
@@ -114,7 +117,39 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
         estimate_payload = {"engine": engine}
         status, body = http_json(base_url + "/tree/estimate", "POST", estimate_payload)
         assert_eq(status, 200, "/tree/estimate HTTP status")
+        assert "cpu_gb" in body, "/tree/estimate missing cpu_gb"
+        assert "system_ram_gb" in body, "/tree/estimate missing system_ram_gb"
+        assert "fits" in body, "/tree/estimate missing fits"
+        assert body.get("cpu_gb", 0) > 0, "/tree/estimate cpu_gb must be > 0"
         print(f"[test_server] /tree/estimate ok: {body!r}")
+
+        # Query parsing: multiple '&' params, comma-separated cards, URL encoding.
+        status, node_body = http_json(
+            base_url + "/solve/node?node_id=root&cards=As%2CAd"
+        )
+        assert_eq(status, 200, "/solve/node query HTTP status")
+        assert_eq(node_body.get("node_id"), "root", "/solve/node query node_id")
+
+        # Per-combo lock mask: strategy is action_count * range_size, mask is range_size.
+        combos = node_body.get("combos", [])
+        actions = node_body.get("actions", [])
+        if combos and actions:
+            range_size = len(combos)
+            action_count = len(actions)
+            strategy = [1.0 / action_count] * (action_count * range_size)
+            mask = [True] * range_size
+            lock_payload = {
+                "node_id": "root",
+                "deal_index": 0,
+                "strategy": strategy,
+                "mask": mask,
+            }
+            status, lock_body = http_json(base_url + "/solve/lock", "POST", lock_payload)
+            assert_eq(status, 200, "/solve/lock HTTP status")
+            assert_eq(lock_body.get("status"), "ok", "/solve/lock status")
+            print(f"[test_server] /solve/lock ok: {lock_body!r}")
+        else:
+            print("[test_server] /solve/lock skipped: root node has no combos/actions")
 
         solve_payload = {
             "engine": engine,
@@ -126,7 +161,7 @@ def run_smoke(binary, port, engine, iterations, timeout_s):
         status, body = http_json(base_url + "/solve/start", "POST", solve_payload)
         assert_eq(status, 202, "/solve/start HTTP status")
         assert_eq(body.get("status"), "started", "/solve/start status")
-        print(f"[test_server] /solve/start ok: {body!r}")
+        print(f"[test_server] /solve/start ok (202): {body!r}")
 
         deadline = time.time() + timeout_s
         final_status = None

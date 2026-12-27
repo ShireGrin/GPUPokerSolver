@@ -8,6 +8,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -38,6 +39,7 @@ const char* const kCorsHeaders = "Content-Type";
 const char* statusText(int status) {
     switch (status) {
         case 200: return "OK";
+        case 202: return "Accepted";
         case 204: return "No Content";
         case 400: return "Bad Request";
         case 404: return "Not Found";
@@ -70,6 +72,53 @@ std::string join(const std::vector<std::string>& parts, const std::string& sep) 
         out += parts[i];
     }
     return out;
+}
+
+std::string urlDecode(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < value.size(); ++i) {
+        char c = value[i];
+        if (c == '+') {
+            out.push_back(' ');
+        } else if (c == '%' && i + 2 < value.size()) {
+            int hi = hexVal(value[i + 1]);
+            int lo = hexVal(value[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+            } else {
+                out.push_back(c);
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+std::vector<std::pair<std::string, std::string>> parseQueryString(const std::string& query) {
+    std::vector<std::pair<std::string, std::string>> params;
+    size_t pos = 0;
+    while (pos <= query.size()) {
+        size_t amp = query.find('&', pos);
+        std::string pair = (amp == std::string::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+        if (!pair.empty()) {
+            size_t eq = pair.find('=');
+            std::string key = (eq == std::string::npos) ? pair : pair.substr(0, eq);
+            std::string value = (eq == std::string::npos) ? std::string() : pair.substr(eq + 1);
+            params.emplace_back(urlDecode(key), urlDecode(value));
+        }
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    return params;
 }
 
 std::vector<std::string> splitCommaTrim(const std::string& value) {
@@ -117,8 +166,11 @@ const char* SolverHttpServer::stateName(State state) {
     }
 }
 
-SolverHttpServer::SolverHttpServer(std::string host, int port)
-    : host_(std::move(host)), port_(port) {}
+SolverHttpServer::SolverHttpServer(std::string host, int port,
+                                 std::string mode,
+                                 std::string resource_dir)
+    : host_(std::move(host)), port_(port),
+      mode_(std::move(mode)), resource_dir_(std::move(resource_dir)) {}
 
 SolverHttpServer::~SolverHttpServer() {
     stop();
@@ -184,9 +236,22 @@ void SolverHttpServer::stop() {
 }
 
 void SolverHttpServer::run() {
-    while (running_.load()) {
+    while (running_.load() && !stop_requested_.load()) {
         int fd = listen_fd_;
         if (fd < 0) break;
+
+        // Poll with a short timeout so signal-driven requestStop() returns
+        // promptly without calling stop() from a signal handler.
+        pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        int ready = ::poll(&pfd, 1, 200);
+        if (ready < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (ready == 0) continue;
+        if (!running_.load() || stop_requested_.load()) break;
 
         sockaddr_in peer{};
         socklen_t peer_len = sizeof(peer);
@@ -627,21 +692,53 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
     int raise_limit = static_cast<int>(raise_limit_value);
     if (raise_limit < 1) raise_limit = 1;
 
-    std::vector<float> flop_bets;
-    std::vector<float> turn_bets;
-    std::vector<float> river_bets;
+    auto readSizes = [](const json& node, std::vector<float>& out) {
+        if (!node.is_array()) return;
+        out.clear();
+        for (const auto& entry : node) {
+            if (entry.is_number()) out.push_back(entry.get<float>());
+        }
+    };
+    std::vector<float> flop_bets{50.0f};
+    std::vector<float> turn_bets{50.0f};
+    std::vector<float> river_bets{50.0f};
     if (body.contains("bet_sizes") && body["bet_sizes"].is_object()) {
         const json& bets = body["bet_sizes"];
-        auto readSizes = [](const json& node, std::vector<float>& out) {
-            if (!node.is_array()) return;
-            out.clear();
-            for (const auto& entry : node) {
-                if (entry.is_number()) out.push_back(entry.get<float>());
-            }
-        };
         if (bets.contains("flop")) readSizes(bets["flop"], flop_bets);
         if (bets.contains("turn")) readSizes(bets["turn"], turn_bets);
         if (bets.contains("river")) readSizes(bets["river"], river_bets);
+    }
+
+    auto readPlayerStreet = [&](const json& player, const char* street,
+                                std::vector<float>& bets,
+                                std::vector<float>& raises,
+                                std::vector<float>& donks,
+                                bool& allin) {
+        if (!player.is_object() || !player.contains(street) || !player[street].is_object()) return;
+        const json& node = player[street];
+        if (node.contains("bet")) readSizes(node["bet"], bets);
+        if (node.contains("raise")) readSizes(node["raise"], raises);
+        if (node.contains("donk")) readSizes(node["donk"], donks);
+        if (node.contains("allin") && node["allin"].is_boolean()) allin = node["allin"].get<bool>();
+    };
+    std::vector<float> flop_raises{60.0f};
+    std::vector<float> turn_raises{60.0f};
+    std::vector<float> river_raises{60.0f};
+    std::vector<float> flop_donks;
+    std::vector<float> turn_donks;
+    std::vector<float> river_donks;
+    bool allin_enabled = true;
+    if (body.contains("oop") && body["oop"].is_object()) {
+        const json& oop = body["oop"];
+        readPlayerStreet(oop, "flop", flop_bets, flop_raises, flop_donks, allin_enabled);
+        readPlayerStreet(oop, "turn", turn_bets, turn_raises, turn_donks, allin_enabled);
+        readPlayerStreet(oop, "river", river_bets, river_raises, river_donks, allin_enabled);
+    }
+    if (body.contains("ip") && body["ip"].is_object()) {
+        const json& ip = body["ip"];
+        readPlayerStreet(ip, "flop", flop_bets, flop_raises, flop_donks, allin_enabled);
+        readPlayerStreet(ip, "turn", turn_bets, turn_raises, turn_donks, allin_enabled);
+        readPlayerStreet(ip, "river", river_bets, river_raises, river_donks, allin_enabled);
     }
 
     int current_round = 1;
@@ -672,19 +769,28 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
         float ip_commit = pot / 2.0f;
         float stack = effective_stack + pot / 2.0f;
 
-        StreetSetting flop_ip(flop_bets, std::vector<float>{}, std::vector<float>{}, true);
-        StreetSetting turn_ip(turn_bets, std::vector<float>{}, std::vector<float>{}, true);
-        StreetSetting river_ip(river_bets, std::vector<float>{}, std::vector<float>{}, true);
-        StreetSetting flop_oop(flop_bets, std::vector<float>{}, std::vector<float>{}, true);
-        StreetSetting turn_oop(turn_bets, std::vector<float>{}, std::vector<float>{}, true);
-        StreetSetting river_oop(river_bets, std::vector<float>{}, std::vector<float>{}, true);
+        StreetSetting flop_ip(flop_bets, flop_raises, std::vector<float>{}, allin_enabled);
+        StreetSetting turn_ip(turn_bets, turn_raises, std::vector<float>{}, allin_enabled);
+        StreetSetting river_ip(river_bets, river_raises, std::vector<float>{}, allin_enabled);
+        StreetSetting flop_oop(flop_bets, flop_raises, flop_donks, allin_enabled);
+        StreetSetting turn_oop(turn_bets, turn_raises, turn_donks, allin_enabled);
+        StreetSetting river_oop(river_bets, river_raises, river_donks, allin_enabled);
         GameTreeBuildingSettings settings(flop_ip, turn_ip, river_ip, flop_oop, turn_oop, river_oop);
 
         std::string suits = "c,d,h,s";
         std::string ranks = "2,3,4,5,6,7,8,9,T,J,Q,K,A";
-        std::string compairer_file = "resources/compairer/card5_dic_sorted.txt";
-        std::string compairer_bin = "resources/compairer/card5_dic_zipped.bin";
         int compairer_lines = 2598961;
+        std::string base_dir = resource_dir_.empty() ? "./resources" : resource_dir_;
+        while (base_dir.size() > 1 && base_dir.back() == '/') base_dir.pop_back();
+        std::string compairer_file = base_dir + "/compairer/card5_dic_sorted.txt";
+        std::string compairer_bin = base_dir + "/compairer/card5_dic_zipped.bin";
+        if (toLower(mode_) == "shortdeck" || toLower(mode_) == "short_deck") {
+            suits = "c,d,h,s";
+            ranks = "6,7,8,9,T,J,Q,K,A";
+            compairer_lines = 376992;
+            compairer_file = base_dir + "/compairer/card5_dic_sorted_shortdeck.txt";
+            compairer_bin = base_dir + "/compairer/card5_dic_zipped_shortdeck.bin";
+        }
 
         std::unique_ptr<PokerSolver> fresh(new PokerSolver(ranks, suits, compairer_file, compairer_lines, compairer_bin));
         fresh->build_game_tree(oop_commit, ip_commit, current_round, raise_limit, 0.5f, 1.0f,
@@ -868,7 +974,8 @@ void SolverHttpServer::handleTreeEstimate(const HttpRequest& request, int client
             entry["slice_gb"] = bytesToGb(estimate.per_device_bytes[i]);
             if (i < free_bytes.size()) {
                 entry["free_gb"] = bytesToGb(free_bytes[i]);
-                entry["fits"] = estimate.per_device_bytes[i] <= free_bytes[i];
+                size_t free_cap = static_cast<size_t>(static_cast<double>(free_bytes[i]) * 0.95);
+                entry["fits"] = estimate.per_device_bytes[i] <= free_cap;
             }
             devices.push_back(entry);
         }
@@ -876,7 +983,8 @@ void SolverHttpServer::handleTreeEstimate(const HttpRequest& request, int client
 
         bool fits = true;
         for (size_t i = 0; i < estimate.per_device_bytes.size() && i < free_bytes.size(); ++i) {
-            if (estimate.per_device_bytes[i] > free_bytes[i]) {
+            size_t free_cap = static_cast<size_t>(static_cast<double>(free_bytes[i]) * 0.95);
+            if (estimate.per_device_bytes[i] > free_cap) {
                 fits = false;
                 break;
             }
@@ -904,10 +1012,16 @@ void SolverHttpServer::handleTreeEstimate(const HttpRequest& request, int client
         std::vector<PrivateCards> ip_cards = PrivateRangeConverter::rangeStr2Cards(range_ip, initial_board);
         int deck_size = static_cast<int>(solver_->get_deck()->getCards().size());
         int board_size = static_cast<int>(initial_board.size());
-        long long bytes = tree->estimate_tree_memory(deck_size - board_size,
-                                                     static_cast<int>(oop_cards.size()),
-                                                     static_cast<int>(ip_cards.size()));
-        double cpu_gb = bytesToGb(static_cast<size_t>(bytes < 0 ? 0 : bytes));
+        float element_count = tree->estimate_tree_memory(deck_size - board_size,
+                                                         static_cast<int>(oop_cards.size()),
+                                                         static_cast<int>(ip_cards.size()));
+        int cpu_halffloats = 0;
+        if (body.contains("cpu_halffloats") && body["cpu_halffloats"].is_number()) {
+            cpu_halffloats = body["cpu_halffloats"].get<int>();
+        }
+        double bytes_per_element = cpu_halffloats > 0 ? 2.0 : 4.0;
+        double bytes = static_cast<double>(element_count) * bytes_per_element;
+        double cpu_gb = bytesToGb(static_cast<size_t>(bytes < 0.0 ? 0.0 : bytes));
 
         json response;
         response["engine"] = "cpu_pcfr";
@@ -1185,12 +1299,10 @@ void SolverHttpServer::handleSolveNode(const HttpRequest& request, int client_fd
     std::string node_id = "root";
     std::string cards;
     {
-        std::vector<std::string> params = splitCommaTrim(request.query);
+        auto params = parseQueryString(request.query);
         for (const auto& param : params) {
-            size_t eq = param.find('=');
-            if (eq == std::string::npos) continue;
-            std::string key = trim(param.substr(0, eq));
-            std::string value = trim(param.substr(eq + 1));
+            const std::string& key = param.first;
+            const std::string& value = param.second;
             if (key == "node_id") node_id = value;
             else if (key == "cards") cards = value;
         }
@@ -1352,9 +1464,38 @@ void SolverHttpServer::handleSolveLock(const HttpRequest& request, int client_fd
                     state.mask.push_back(entry.is_boolean() ? entry.get<bool>() : (entry.is_number() && entry.get<int>() != 0));
                 }
             }
-            if (!state.mask.empty() && state.mask.size() != state.strategy.size()) {
-                writeJsonError(client_fd, 400, "'mask' and 'strategy' must have the same length");
-                return;
+            if (!state.mask.empty()) {
+                size_t combo_count = 0;
+                bool found_node = false;
+                size_t action_count = 0;
+                if (solver_) {
+                    auto tree = solver_->get_game_tree();
+                    if (tree) {
+                        auto node = (node_id == "root") ? tree->getRoot() : tree->findNodeById(node_id);
+                        if (node && node->getType() == GameTreeNode::GameTreeNodeType::ACTION) {
+                            auto action_node = std::static_pointer_cast<ActionNode>(node);
+                            action_count = action_node->getActions().size();
+                            if (action_node->player_privates) {
+                                combo_count = action_node->player_privates->size();
+                                found_node = true;
+                            }
+                        }
+                    }
+                }
+                if (found_node) {
+                    if (action_count == 0 || state.strategy.size() % action_count != 0) {
+                        writeJsonError(client_fd, 400, "'strategy' length must be action_count * range_size");
+                        return;
+                    }
+                    size_t range_size = state.strategy.size() / action_count;
+                    if (range_size != combo_count || state.mask.size() != range_size) {
+                        writeJsonError(client_fd, 400, "'mask' must have one entry per private hand combo (range_size)");
+                        return;
+                    }
+                } else if (state.mask.size() == state.strategy.size()) {
+                    writeJsonError(client_fd, 400, "'mask' must have one entry per private hand combo, not per action*combo");
+                    return;
+                }
             }
             locked_strategies_[node_id + "#" + std::to_string(deal_index)] = state;
             active_locks = static_cast<int>(locked_strategies_.size());
