@@ -15,6 +15,10 @@ export interface HealthResponse {
   hip_enabled: boolean;
   cpu_cores: number;
   system_ram_gb: number;
+  /** Board cards of the current tree, e.g. "AsKdQh" or "AsKdQhJc". */
+  board?: string;
+  /** Current street round of the loaded tree (1 flop, 2 turn, 3 river). */
+  round?: number;
 }
 
 export interface GpuDevice {
@@ -206,6 +210,42 @@ export type SolveNodeResponse =
   | ShowdownNodeResponse
   | TerminalNodeResponse;
 
+export interface TreeStructureAction {
+  action: string;
+  amount: number;
+  node_id?: string;
+  label?: string;
+  is_allin?: boolean;
+  children?: TreeStructureNode[];
+}
+
+export interface TreeStructureNode {
+  node_id: string;
+  round?: number;
+  pot?: number;
+  type?: 'action' | 'chance' | 'showdown' | 'terminal';
+  /** 1 = OOP, 0 = IP (mirrors ActionNodeResponse.player). */
+  player?: 0 | 1;
+  actions?: TreeStructureAction[];
+  children?: TreeStructureNode[];
+  /** Number of community cards required to resolve this chance node. */
+  required_street_cards?: number;
+  street?: string;
+  label?: string;
+}
+
+export interface TreeStructureResponse {
+  status?: string;
+  root_node_id?: string;
+  board?: string;
+  round?: number;
+  required_street_cards?: number;
+  nodes?: TreeStructureNode[];
+  root?: TreeStructureNode;
+  actions?: TreeStructureAction[];
+  error?: string;
+}
+
 export interface ClearAllLocksRequest {
   clear_all: true;
 }
@@ -384,6 +424,10 @@ export class SolverClient {
 
   stopSolve(): Promise<SolveStopResponse> {
     return this.request<SolveStopResponse>('POST', '/solve/stop');
+  }
+
+  getTreeStructure(): Promise<TreeStructureResponse> {
+    return this.request<TreeStructureResponse>('GET', '/tree/structure');
   }
 
   getSolveNode(nodeId: string, cards?: string): Promise<SolveNodeResponse> {

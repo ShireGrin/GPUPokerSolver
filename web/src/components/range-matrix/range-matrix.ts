@@ -91,8 +91,13 @@ export interface RangeMatrixSelectDetail {
   readonly mode: RangeMatrixMode;
 }
 
+export interface RangeMatrixHoverDetail {
+  readonly handClass: string | null;
+}
+
 export const RANGE_MATRIX_CHANGE_EVENT = 'range-matrix:change' as const;
 export const RANGE_MATRIX_SELECT_EVENT = 'range-matrix:select' as const;
+export const RANGE_MATRIX_HOVER_EVENT = 'range-matrix:hover' as const;
 
 export interface RangeMatrixOptions {
   /** Initial range weights (sparse map, defaults to empty). */
@@ -109,6 +114,8 @@ export interface RangeMatrixOptions {
   onChange?: (detail: RangeMatrixChangeDetail) => void;
   /** Called when the selected hand class changes. */
   onSelect?: (detail: RangeMatrixSelectDetail) => void;
+  /** Called on cell hover (mouseenter) and grid leave (null). */
+  onHover?: (detail: RangeMatrixHoverDetail) => void;
   /** Optional host to mount into immediately. */
   mount?: HTMLElement;
 }
@@ -190,6 +197,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   let heatData: RangeMatrixHeatData = options.heatData ?? {};
   let paintWeight = clampWeight(options.paintWeight ?? 1);
   let selectedHandClass: string | null = null;
+  let hoveredHandClass: string | null = null;
   let dragging = false;
   let dragErase = false;
   let dragPainted = new Set<string>();
@@ -233,6 +241,18 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     options.onSelect?.(detail);
   };
 
+  const emitHover = (handClass: string | null): void => {
+    const detail: RangeMatrixHoverDetail = { handClass };
+    element.dispatchEvent(
+      new CustomEvent<RangeMatrixHoverDetail>(RANGE_MATRIX_HOVER_EVENT, {
+        detail,
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    options.onHover?.(detail);
+  };
+
   const buildGrid = (): void => {
     const parts: string[] = [];
     parts.push('<span class="range-matrix__corner" aria-hidden="true"></span>');
@@ -252,6 +272,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
             aria-pressed="false"
           >
             <span class="range-matrix__weight-fill" aria-hidden="true"></span>
+            <span class="range-matrix__heat-fill" aria-hidden="true"></span>
             <span class="range-matrix__label">${escapeAttr(handClass.code)}</span>
             <span class="range-matrix__weight-label" aria-hidden="true"></span>
             <span class="range-matrix__bars" aria-hidden="true"></span>
@@ -331,11 +352,32 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     const weightLabel = cell.querySelector<HTMLElement>('.range-matrix__weight-label');
     if (weightLabel) weightLabel.textContent = formatWeight(weight);
 
+    // Full-cell proportional action-color heatmap (Qt StrategyItemDelegate style).
+    const heatFill = cell.querySelector<HTMLElement>('.range-matrix__heat-fill');
+    const slices = data?.strategy ?? [];
+    const total = slices.reduce((sum, slice) => sum + Math.max(0, slice.frequency), 0);
+    if (heatFill) {
+      heatFill.replaceChildren();
+      if (total > 0) {
+        cell.classList.add('has-heat');
+        for (const slice of slices) {
+          if (slice.frequency <= 0) continue;
+          const block = document.createElement('span');
+          block.className = 'range-matrix__heat-block';
+          const pct = (slice.frequency / total) * 100;
+          block.style.height = `${pct.toFixed(2)}%`;
+          block.style.background = slice.color;
+          block.title = `${slice.label}: ${Math.round(pct)}%`;
+          heatFill.append(block);
+        }
+      } else {
+        cell.classList.remove('has-heat');
+      }
+    }
+
     const bars = cell.querySelector<HTMLElement>('.range-matrix__bars');
     if (bars) {
       bars.replaceChildren();
-      const slices = data?.strategy ?? [];
-      const total = slices.reduce((sum, slice) => sum + Math.max(0, slice.frequency), 0);
       if (total > 0) {
         for (const slice of slices) {
           if (slice.frequency <= 0) continue;
@@ -463,6 +505,23 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     emitSelect();
   };
 
+  const handleGridMouseOver = (event: MouseEvent): void => {
+    const target = event.target as HTMLElement | null;
+    const cell = target?.closest<HTMLButtonElement>('[data-hand-class]');
+    if (!cell) return;
+    const code = cell.dataset.handClass ?? null;
+    if (code !== hoveredHandClass) {
+      hoveredHandClass = code;
+      emitHover(code);
+    }
+  };
+
+  const handleGridMouseLeave = (): void => {
+    if (hoveredHandClass === null) return;
+    hoveredHandClass = null;
+    emitHover(null);
+  };
+
   const handleModeClick = (event: MouseEvent): void => {
     const target = event.target as HTMLElement | null;
     const button = target?.closest<HTMLButtonElement>('[data-mode]');
@@ -513,6 +572,8 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   gridElement.addEventListener('pointermove', handlePointerMove);
   window.addEventListener('pointerup', handlePointerUp);
   gridElement.addEventListener('click', handleGridClick);
+  gridElement.addEventListener('mouseover', handleGridMouseOver);
+  gridElement.addEventListener('mouseleave', handleGridMouseLeave);
   gridElement.addEventListener('contextmenu', (event) => {
     if (mode === 'range') event.preventDefault();
   });
@@ -544,6 +605,8 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
       gridElement.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       gridElement.removeEventListener('click', handleGridClick);
+      gridElement.removeEventListener('mouseover', handleGridMouseOver);
+      gridElement.removeEventListener('mouseleave', handleGridMouseLeave);
       modesElement.removeEventListener('click', handleModeClick);
       element.remove();
     },
