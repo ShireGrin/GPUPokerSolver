@@ -20,6 +20,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "include/runtime/PokerSolver.h"
@@ -90,6 +91,15 @@ private:
     void handleGpuStatus(int client_fd);
     void handleTreeBuild(const HttpRequest& request, int client_fd);
     void handleTreeEstimate(const HttpRequest& request, int client_fd);
+    void handleSolveStart(const HttpRequest& request, int client_fd);
+    void handleSolveStatus(int client_fd);
+    void handleSolveStop(int client_fd);
+    void handleSolveNode(const HttpRequest& request, int client_fd);
+    void handleSolveLock(const HttpRequest& request, int client_fd);
+
+    // Applies stored node locks to the freshly built solver. Called on the
+    // solver worker thread before train(). Never touches solver_ directly.
+    void reapplyLockedStrategies(PokerSolver& ps, int use_halffloats);
 
     // ---- Session lifecycle -------------------------------------------------
     void stopSolverThreadLocked();
@@ -120,6 +130,15 @@ private:
     // Owned solver session. Recreated on every successful /tree/build.
     std::unique_ptr<PokerSolver> solver_;
     std::thread solver_thread_;
+
+    // Node locks keyed by "<node_id>#<deal_index>", applied before train().
+    struct NodeLockState {
+        std::vector<float> strategy;
+        std::vector<bool> mask;
+    };
+    std::unordered_map<std::string, NodeLockState> locked_strategies_;
+    int solve_halffloats_ = 0;
+    int last_max_iterations_ = 0;
 };
 
 #endif  // GPUPOKERSOLVER_SOLVERHTTPSERVER_H

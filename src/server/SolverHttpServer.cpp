@@ -397,6 +397,38 @@ void SolverHttpServer::routeRequest(const HttpRequest& request, int client_fd) {
         handleTreeEstimate(request, client_fd);
         return;
     }
+    if (path == "/solve/start") {
+        if (method != "POST") {
+            writeJsonError(client_fd, 405, "method not allowed");
+            return;
+        }
+        handleSolveStart(request, client_fd);
+        return;
+    }
+    if (path == "/solve/status" && method == "GET") {
+        handleSolveStatus(client_fd);
+        return;
+    }
+    if (path == "/solve/stop") {
+        if (method != "POST") {
+            writeJsonError(client_fd, 405, "method not allowed");
+            return;
+        }
+        handleSolveStop(client_fd);
+        return;
+    }
+    if (path == "/solve/node" && method == "GET") {
+        handleSolveNode(request, client_fd);
+        return;
+    }
+    if (path == "/solve/lock") {
+        if (method != "POST") {
+            writeJsonError(client_fd, 405, "method not allowed");
+            return;
+        }
+        handleSolveLock(request, client_fd);
+        return;
+    }
 
     writeJsonError(client_fd, 404, "not found: " + path);
 }
@@ -885,6 +917,488 @@ void SolverHttpServer::handleTreeEstimate(const HttpRequest& request, int client
         writeResponse(client_fd, 200, response.dump());
         return;
     }
-
     writeJsonError(client_fd, 400, "unknown engine: " + engine);
+}
+
+void SolverHttpServer::handleSolveStart(const HttpRequest& request, int client_fd) {
+    json body;
+    try {
+        body = request.body.empty() ? json::object() : json::parse(request.body);
+    } catch (const std::exception& exc) {
+        writeJsonError(client_fd, 400, std::string("invalid JSON body: ") + exc.what());
+        return;
+    }
+
+    auto readString = [&](const char* key, std::string& out) -> bool {
+        if (!body.contains(key) || !body[key].is_string()) return false;
+        out = body[key].get<std::string>();
+        return true;
+    };
+
+    std::string engine = "cpu_pcfr";
+    readString("engine", engine);
+    engine = toLower(engine);
+
+    std::string range_oop;
+    std::string range_ip;
+    std::string board;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        range_oop = tree_range_oop_;
+        range_ip = tree_range_ip_;
+        board = tree_board_;
+    }
+    readString("range_oop", range_oop);
+    readString("range_ip", range_ip);
+    readString("board", board);
+
+    int iterations = 500;
+    if (body.contains("iterations") && body["iterations"].is_number()) {
+        iterations = body["iterations"].get<int>();
+    }
+    if (iterations < 1) iterations = 1;
+
+    float accuracy = 0.5f;
+    if (body.contains("accuracy") && body["accuracy"].is_number()) {
+        accuracy = body["accuracy"].get<float>();
+    }
+
+    int log_interval = 20;
+    if (body.contains("log_interval") && body["log_interval"].is_number()) {
+        log_interval = body["log_interval"].get<int>();
+    }
+    if (log_interval < 1) log_interval = 1;
+
+    int threads = static_cast<int>(std::thread::hardware_concurrency());
+    if (threads < 1) threads = 1;
+    if (body.contains("threads") && body["threads"].is_number()) {
+        threads = body["threads"].get<int>();
+    }
+    if (threads < 1) threads = 1;
+
+    bool use_isomorphism = true;
+    if (body.contains("use_isomorphism") && body["use_isomorphism"].is_boolean()) {
+        use_isomorphism = body["use_isomorphism"].get<bool>();
+    }
+
+    int cpu_halffloats = 0;
+    if (body.contains("cpu_halffloats") && body["cpu_halffloats"].is_number()) {
+        cpu_halffloats = body["cpu_halffloats"].get<int>();
+    }
+
+    int gpu_count = 1;
+    if (body.contains("gpu_count") && body["gpu_count"].is_number()) {
+        gpu_count = body["gpu_count"].get<int>();
+    }
+    if (gpu_count < 1) gpu_count = 1;
+
+    std::string gpu_mode = "single";
+    readString("gpu_mode", gpu_mode);
+    gpu_mode = toLower(gpu_mode);
+
+    SolverEngine solver_engine = SolverEngine::CPU_PCFR;
+    GpuLaunchOptions launch_options;
+    GpuPrecisionConfig precision_config = GpuPrecisionConfig::fromFp16Toggle(false);
+    bool precision_set = false;
+    std::string precision_name = "fp32";
+    readString("precision", precision_name);
+    precision_name = toLower(precision_name);
+
+    if (engine == "gpu_hip" || engine == "hip" || engine == "gpu") {
+#ifdef USE_GPU_HIP
+        solver_engine = SolverEngine::GPU_HIP;
+        if (gpu_mode == "single") {
+            launch_options.mode = GpuLaunchMode::Single;
+            launch_options.device_count = 0;
+        } else if (gpu_mode == "all" || gpu_mode == "multi_all") {
+            launch_options.mode = GpuLaunchMode::MultiAll;
+            launch_options.device_count = 0;
+        } else if (gpu_mode == "count" || gpu_mode == "multi_count") {
+            launch_options.mode = GpuLaunchMode::MultiCount;
+            launch_options.device_count = gpu_count;
+        } else if (gpu_mode == "env" || gpu_mode == "environment") {
+            launch_options.mode = GpuLaunchMode::Environment;
+            launch_options.device_count = 0;
+        } else {
+            writeJsonError(client_fd, 400, "unknown gpu_mode: " + gpu_mode);
+            return;
+        }
+        GpuPrecisionPreset preset = GpuPrecisionPreset::FP32;
+        if (!gpuParsePrecisionPreset(precision_name, &preset)) {
+            writeJsonError(client_fd, 400, "unknown precision: " + precision_name);
+            return;
+        }
+        precision_config = GpuPrecisionConfig::fromPreset(preset);
+        precision_set = true;
+#else
+        writeJsonError(client_fd, 400, "server built without USE_GPU_HIP; gpu_hip engine unavailable");
+        return;
+#endif
+    } else if (engine == "cpu_pcfr" || engine == "cpu") {
+        solver_engine = SolverEngine::CPU_PCFR;
+    } else {
+        writeJsonError(client_fd, 400, "unknown engine: " + engine);
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ == State::Building || state_ == State::Solving) {
+            writeJsonError(client_fd, 409, "a tree is already being built or solved");
+            return;
+        }
+        if (!solver_ || !has_tree_) {
+            writeJsonError(client_fd, 400, "no tree built yet; call /tree/build first");
+            return;
+        }
+        if (range_oop.empty() || range_ip.empty() || board.empty()) {
+            writeJsonError(client_fd, 400, "missing 'range_oop'/'range_ip'/'board' for solve");
+            return;
+        }
+        stopSolverThreadLocked();
+        setStateLocked(State::Solving);
+        elapsed_ms_ = 0;
+        last_session_error_.clear();
+        last_max_iterations_ = iterations;
+        job_id_ = std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+        solve_halffloats_ = cpu_halffloats;
+        solver_thread_ = std::thread([this, range_oop, range_ip, board, iterations, log_interval,
+                                      accuracy, use_isomorphism, cpu_halffloats, threads,
+                                      solver_engine, launch_options, precision_config,
+                                      precision_set]() {
+            auto started = std::chrono::steady_clock::now();
+            try {
+                PokerSolver* ps = nullptr;
+                {
+                    std::lock_guard<std::mutex> guard(mutex_);
+                    ps = solver_.get();
+                }
+                if (!ps) {
+                    throw std::runtime_error("solver session was released");
+                }
+                ps->buildSolverOnly(range_ip, range_oop, board, "", iterations, log_interval,
+                                    "discounted_cfr", -1, accuracy, use_isomorphism,
+                                    cpu_halffloats, threads, solver_engine, launch_options,
+                                    precision_config, precision_set);
+                reapplyLockedStrategies(*ps, cpu_halffloats);
+                ps->train();
+                auto finished = std::chrono::steady_clock::now();
+                std::lock_guard<std::mutex> guard(mutex_);
+                elapsed_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(finished - started).count();
+                setStateLocked(State::Solved);
+            } catch (const std::exception& exc) {
+                auto finished = std::chrono::steady_clock::now();
+                std::lock_guard<std::mutex> guard(mutex_);
+                elapsed_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(finished - started).count();
+                setStateLocked(State::Error, exc.what());
+            } catch (...) {
+                auto finished = std::chrono::steady_clock::now();
+                std::lock_guard<std::mutex> guard(mutex_);
+                elapsed_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(finished - started).count();
+                setStateLocked(State::Error, "unknown solver failure");
+            }
+        });
+    }
+
+    json response;
+    response["status"] = "started";
+    response["job_id"] = job_id_;
+    writeResponse(client_fd, 202, response.dump());
+}
+
+void SolverHttpServer::handleSolveStatus(int client_fd) {
+    json payload;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        payload["state"] = stateName(state_);
+        payload["job_id"] = job_id_;
+        payload["elapsed_ms"] = elapsed_ms_;
+        payload["error"] = last_session_error_;
+        int iteration = 0;
+        int max_iterations = 0;
+        double exploitability = 0.0;
+        max_iterations = last_max_iterations_;
+        if (solver_) {
+            std::shared_ptr<Solver> solver = solver_->get_solver();
+            if (solver) {
+                iteration = solver->last_iteration;
+                exploitability = solver->last_exploitability;
+            }
+        }
+        payload["iteration"] = iteration;
+        payload["max_iterations"] = max_iterations;
+        payload["exploitability"] = exploitability;
+    }
+
+    payload["gpu_telemetry"] = json();
+#ifdef USE_GPU_HIP
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (solver_) {
+            std::shared_ptr<Solver> solver = solver_->get_solver();
+            if (solver) {
+                GpuTelemetrySnapshot snapshot = solver->getGpuTelemetrySnapshot();
+                json telemetry;
+                telemetry["available"] = snapshot.available;
+                telemetry["multi_gpu_requested"] = snapshot.multi_gpu_requested;
+                telemetry["multi_gpu_active"] = snapshot.multi_gpu_active;
+                telemetry["fallback_active"] = snapshot.fallback_active;
+                telemetry["fallback_reason"] = snapshot.fallback_reason;
+                telemetry["visible_device_count"] = snapshot.visible_device_count;
+                telemetry["active_device_count"] = snapshot.active_device_count;
+                telemetry["devices"] = json::array();
+                for (const auto& dev : snapshot.devices) {
+                    json entry;
+                    entry["device_id"] = dev.device_id;
+                    entry["name"] = dev.name;
+                    entry["arch"] = dev.arch;
+                    entry["vram_total_gb"] = dev.vram_total_gb;
+                    entry["vram_used_gb"] = dev.vram_used_gb;
+                    entry["vram_free_gb"] = dev.vram_free_gb;
+                    telemetry["devices"].push_back(entry);
+                }
+                payload["gpu_telemetry"] = telemetry;
+            }
+        }
+    }
+#endif
+
+    writeResponse(client_fd, 200, payload.dump());
+}
+
+void SolverHttpServer::handleSolveStop(int client_fd) {
+    bool solving = false;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        solving = (state_ == State::Solving);
+        if (solving && solver_) {
+            solver_->stop();
+        }
+    }
+
+    json payload;
+    payload["status"] = solving ? "stopping" : "idle";
+    writeResponse(client_fd, 200, payload.dump());
+}
+
+void SolverHttpServer::handleSolveNode(const HttpRequest& request, int client_fd) {
+    std::string node_id = "root";
+    std::string cards;
+    {
+        std::vector<std::string> params = splitCommaTrim(request.query);
+        for (const auto& param : params) {
+            size_t eq = param.find('=');
+            if (eq == std::string::npos) continue;
+            std::string key = trim(param.substr(0, eq));
+            std::string value = trim(param.substr(eq + 1));
+            if (key == "node_id") node_id = value;
+            else if (key == "cards") cards = value;
+        }
+    }
+
+    std::shared_ptr<GameTree> tree;
+    std::shared_ptr<Solver> solver;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ == State::Solving) {
+            writeJsonError(client_fd, 409, "solver is running; stop it before querying nodes");
+            return;
+        }
+        if (!solver_ || !has_tree_) {
+            writeJsonError(client_fd, 400, "no tree built yet; call /tree/build first");
+            return;
+        }
+        tree = solver_->get_game_tree();
+        solver = solver_->get_solver();
+    }
+
+    if (!tree) {
+        writeJsonError(client_fd, 400, "no tree available");
+        return;
+    }
+
+    std::shared_ptr<GameTreeNode> node;
+    if (node_id == "root") {
+        node = tree->getRoot();
+    } else {
+        node = tree->findNodeById(node_id);
+    }
+    if (!node) {
+        writeJsonError(client_fd, 404, "node not found: " + node_id);
+        return;
+    }
+
+    std::vector<Card> deal_cards;
+    if (!cards.empty()) {
+        std::vector<std::string> card_list = splitCommaTrim(cards);
+        try {
+            for (const auto& card : card_list) {
+                if (card.empty()) continue;
+                int card_int = Card::strCard2int(card);
+                deal_cards.emplace_back(Card::intCard2Str(card_int));
+            }
+        } catch (const std::exception& exc) {
+            writeJsonError(client_fd, 400, std::string("invalid cards: ") + exc.what());
+            return;
+        }
+    }
+
+    json response;
+    response["node_id"] = node->getNodeId();
+    response["round"] = GameTreeNode::gameRound2int(node->getRound());
+    response["pot"] = node->getPot();
+
+    GameTreeNode::GameTreeNodeType type = node->getType();
+    if (type == GameTreeNode::GameTreeNodeType::ACTION) {
+        response["type"] = "action";
+        std::shared_ptr<ActionNode> action_node = std::static_pointer_cast<ActionNode>(node);
+        response["player"] = action_node->getPlayer();
+        auto& actions = action_node->getActions();
+        auto& children = action_node->getChildrens();
+        json actions_json = json::array();
+        for (size_t i = 0; i < actions.size(); ++i) {
+            json action;
+            action["action"] = actions[i].pokerActionToString(actions[i].getAction());
+            action["amount"] = actions[i].getAmount();
+            if (i < children.size() && children[i]) {
+                action["child_node_id"] = children[i]->getNodeId();
+                action["is_locked"] = false;
+            }
+            actions_json.push_back(action);
+        }
+        response["actions"] = actions_json;
+
+        bool solved = false;
+        {
+            std::lock_guard<std::mutex> guard(mutex_);
+            solved = (state_ == State::Solved);
+        }
+        if (solved && solver) {
+            try {
+                auto combos = action_node->player_privates;
+                json combos_json = json::array();
+                if (combos) {
+                    for (const auto& pc : *combos) {
+                        combos_json.push_back(pc.toString());
+                    }
+                }
+                response["combos"] = combos_json;
+                response["strategy"] = solver->get_strategy(action_node, deal_cards);
+                response["evs"] = solver->get_evs(action_node, deal_cards);
+            } catch (const std::exception& exc) {
+                response["strategy_error"] = exc.what();
+            }
+        }
+    } else if (type == GameTreeNode::GameTreeNodeType::CHANCE) {
+        response["type"] = "chance";
+        std::shared_ptr<ChanceNode> chance_node = std::static_pointer_cast<ChanceNode>(node);
+        auto child = chance_node->getChildren();
+        if (child) {
+            response["child_node_id"] = child->getNodeId();
+        }
+    } else if (type == GameTreeNode::GameTreeNodeType::SHOWDOWN) {
+        response["type"] = "showdown";
+    } else {
+        response["type"] = "terminal";
+    }
+
+    writeResponse(client_fd, 200, response.dump());
+}
+
+void SolverHttpServer::handleSolveLock(const HttpRequest& request, int client_fd) {
+    json body;
+    try {
+        body = request.body.empty() ? json::object() : json::parse(request.body);
+    } catch (const std::exception& exc) {
+        writeJsonError(client_fd, 400, std::string("invalid JSON body: ") + exc.what());
+        return;
+    }
+
+    int active_locks = 0;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ == State::Solving) {
+            writeJsonError(client_fd, 409, "solver is running; stop it before changing locks");
+            return;
+        }
+        if (body.contains("clear_all") && body["clear_all"].is_boolean() && body["clear_all"].get<bool>()) {
+            locked_strategies_.clear();
+            active_locks = 0;
+        } else {
+            std::string node_id;
+            int deal_index = 0;
+            if (!body.contains("node_id") || !body["node_id"].is_string()) {
+                writeJsonError(client_fd, 400, "missing or invalid 'node_id'");
+                return;
+            }
+            node_id = body["node_id"].get<std::string>();
+            if (body.contains("deal_index") && body["deal_index"].is_number()) {
+                deal_index = body["deal_index"].get<int>();
+            }
+            if (!body.contains("strategy") || !body["strategy"].is_array()) {
+                writeJsonError(client_fd, 400, "missing or invalid 'strategy'");
+                return;
+            }
+            NodeLockState state;
+            for (const auto& entry : body["strategy"]) {
+                if (!entry.is_number()) {
+                    writeJsonError(client_fd, 400, "'strategy' must contain numbers");
+                    return;
+                }
+                state.strategy.push_back(entry.get<float>());
+            }
+            if (body.contains("mask") && body["mask"].is_array()) {
+                for (const auto& entry : body["mask"]) {
+                    state.mask.push_back(entry.is_boolean() ? entry.get<bool>() : (entry.is_number() && entry.get<int>() != 0));
+                }
+            }
+            if (!state.mask.empty() && state.mask.size() != state.strategy.size()) {
+                writeJsonError(client_fd, 400, "'mask' and 'strategy' must have the same length");
+                return;
+            }
+            locked_strategies_[node_id + "#" + std::to_string(deal_index)] = state;
+            active_locks = static_cast<int>(locked_strategies_.size());
+        }
+    }
+
+    json response;
+    response["status"] = "ok";
+    response["active_locks"] = active_locks;
+    writeResponse(client_fd, 200, response.dump());
+}
+
+void SolverHttpServer::reapplyLockedStrategies(PokerSolver& ps, int use_halffloats) {
+    std::unordered_map<std::string, NodeLockState> locks;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        locks = locked_strategies_;
+    }
+    if (locks.empty()) return;
+
+    auto tree = ps.get_game_tree();
+    if (!tree) return;
+
+    for (const auto& kv : locks) {
+        const std::string& key = kv.first;
+        const NodeLockState& state = kv.second;
+        size_t hash_pos = key.find('#');
+        if (hash_pos == std::string::npos) continue;
+        std::string id = key.substr(0, hash_pos);
+        int deal_index = 0;
+        try {
+            deal_index = std::stoi(key.substr(hash_pos + 1));
+        } catch (...) {
+            continue;
+        }
+        auto node = tree->findNodeById(id);
+        if (!node || node->getType() != GameTreeNode::GameTreeNodeType::ACTION) continue;
+        auto action_node = std::static_pointer_cast<ActionNode>(node);
+        auto trainable = action_node->getTrainable(deal_index, true, use_halffloats);
+        if (!trainable) continue;
+        try {
+            trainable->lockStrategy(state.strategy, state.mask);
+        } catch (...) {
+            // ignore individual lock failures
+        }
+    }
 }
