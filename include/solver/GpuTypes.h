@@ -43,3 +43,12 @@ struct GpuRangeCard {
     int card1;  // first card index (0-51)
     int card2;  // second card index (0-51)
 };
+
+// Turn-chunking span: maps one flop->turn CHANCE node to its contiguous
+// slice of Level-0 turn children inside a single turn chunk.
+struct TurnChunkSpan {
+    int turn_chance_idx;   // index in d_turn_chance_reach / d_turn_chance_util
+    int level0_offset;     // offset within chunk's level-0 states
+    int count;             // number of turn children in this chunk
+    int valid_turn_count;  // total valid turn cards across all chunks (e.g. 49)
+};
