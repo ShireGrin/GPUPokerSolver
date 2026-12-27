@@ -7,6 +7,8 @@
 #include <QComboBox>
 #include <QSpinBox>
 #include <QHBoxLayout>
+#include <QScrollArea>
+#include <QSplitter>
 #include <sstream>
 #include <QDesktopServices>
 #include "include/tools/utils.h"
@@ -60,6 +62,64 @@ MainWindow::MainWindow(QWidget *parent) :
     ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
+
+    // Responsive root layout: wrap the left controls panel in a frameless,
+    // resizable QScrollArea and place both panes inside a horizontal QSplitter
+    // (~3:1 stretch) so the window can shrink below the tall controls' height
+    // and Mutter/Wayland can still maximize/tile on 1080p displays. Widget
+    // objectNames and layouts (groupBox_7, gpuModeRow, ...) stay untouched.
+    if (QWidget* central = this->centralWidget()) {
+        if (QLayout* oldRoot = central->layout()) {
+            QLayoutItem* leftItem = oldRoot->takeAt(0);
+            QLayoutItem* rightItem = oldRoot->takeAt(0);
+            QWidget* leftHost = nullptr;
+            if (leftItem) {
+                if (QWidget* w = leftItem->widget()) {
+                    leftHost = w;
+                } else if (QLayout* l = leftItem->layout()) {
+                    leftHost = new QWidget();
+                    l->setContentsMargins(0, 0, 0, 0);
+                    leftHost->setLayout(l);
+                }
+                delete leftItem;
+            }
+            QWidget* rightHost = nullptr;
+            if (rightItem) {
+                if (QWidget* w = rightItem->widget()) {
+                    rightHost = w;
+                } else if (QLayout* l = rightItem->layout()) {
+                    rightHost = new QWidget();
+                    l->setContentsMargins(0, 0, 0, 0);
+                    rightHost->setLayout(l);
+                }
+                delete rightItem;
+            }
+            delete oldRoot;
+
+            QSplitter* splitter = new QSplitter(Qt::Horizontal, central);
+            splitter->setChildrenCollapsible(false);
+            if (leftHost) {
+                QScrollArea* leftScroll = new QScrollArea(splitter);
+                leftScroll->setFrameShape(QFrame::NoFrame);
+                leftScroll->setWidgetResizable(true);
+                leftScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+                leftScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+                leftScroll->setWidget(leftHost);
+                splitter->addWidget(leftScroll);
+            }
+            if (rightHost) {
+                splitter->addWidget(rightHost);
+            }
+            splitter->setStretchFactor(0, 3);
+            splitter->setStretchFactor(1, 1);
+
+            QHBoxLayout* newRoot = new QHBoxLayout(central);
+            newRoot->setContentsMargins(4, 4, 4, 4);
+            newRoot->setSpacing(4);
+            newRoot->addWidget(splitter);
+        }
+    }
+
     MainWindow::s_textEdit = this->get_logwindow();
 
     // System hardware detection (CPU cores and RAM)
@@ -1272,6 +1332,20 @@ void MainWindow::on_estimateMemoryButtom_clicked()
             range1_size = (int)range2.size();
             deck_size = (int)ps->get_deck()->getCards().size();
             initial_board_size = (int)initialBoard.size();
+            // Query live free VRAM per active device BEFORE estimating so the
+            // estimator mirrors HipPCfrSolver's free-VRAM-aware level split.
+            std::vector<size_t> estimate_device_free_bytes;
+            estimate_device_free_bytes.reserve(active_devices);
+            for (int i = 0; i < active_devices; ++i) {
+                size_t free_bytes = 0;
+                size_t total_bytes = 0;
+                if (hip_get_device_mem_info(i, &free_bytes, &total_bytes)) {
+                    estimate_device_free_bytes.push_back(free_bytes);
+                } else {
+                    estimate_device_free_bytes.clear();
+                    break;
+                }
+            }
             est = HipPCfrSolver::estimateGpuVramForTree(
                 ps_tree,
                 range0_size,
@@ -1279,7 +1353,8 @@ void MainWindow::on_estimateMemoryButtom_clicked()
                 deck_size,
                 initial_board_size,
                 GpuPrecisionConfig::fromPreset(preset),
-                active_devices);
+                active_devices,
+                estimate_device_free_bytes);
             have_tree_estimate = true;
         }
     }
@@ -1382,10 +1457,31 @@ void MainWindow::on_estimateMemoryButtom_clicked()
             }
             message += tr("Fitting alternatives:") + QStringLiteral("\n");
             const int alt_devices = (active_devices > 1) ? active_devices : visible_devices;
-            auto alt_gb = [&](GpuPrecisionPreset altPreset) {
-                HipPCfrSolver::GpuVramEstimate alt = HipPCfrSolver::estimateGpuVramForTree(
+            // Mirror live free VRAM for the alternative device count too, so the
+            // fitting-alternatives use the same free-VRAM-aware split.
+            std::vector<size_t> alt_device_free_bytes;
+            {
+                bool ok = true;
+                for (int i = 0; i < alt_devices; ++i) {
+                    size_t free_bytes = 0;
+                    size_t total_bytes = 0;
+                    if (hip_get_device_mem_info(i, &free_bytes, &total_bytes)) {
+                        alt_device_free_bytes.push_back(free_bytes);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) alt_device_free_bytes.clear();
+            }
+            auto alt_est = [&](GpuPrecisionPreset altPreset) {
+                return HipPCfrSolver::estimateGpuVramForTree(
                     ps_tree, range0_size, range1_size, deck_size, initial_board_size,
-                    GpuPrecisionConfig::fromPreset(altPreset), alt_devices);
+                    GpuPrecisionConfig::fromPreset(altPreset), alt_devices,
+                    alt_device_free_bytes);
+            };
+            auto alt_gb = [&](GpuPrecisionPreset altPreset) {
+                const HipPCfrSolver::GpuVramEstimate alt = alt_est(altPreset);
                 return QString::number((double)alt.total_bytes / (1024.0 * 1024.0 * 1024.0), 'f', 2);
             };
             if (preset != GpuPrecisionPreset::FP16) {
@@ -1402,6 +1498,23 @@ void MainWindow::on_estimateMemoryButtom_clicked()
             }
             if (active_devices < visible_devices) {
                 message += tr("  - enable Multi-GPU (All compatible GPUs / custom count) to split across %1 devices").arg(visible_devices) + QStringLiteral("\n");
+            }
+            if (active_devices > 1) {
+                // Per-device multi-GPU slices for the current preset, using the
+                // live free-VRAM-aware split, to show where the overflow sits.
+                const HipPCfrSolver::GpuVramEstimate alt = alt_est(preset);
+                if (alt.per_device_bytes.size() == (size_t)active_devices) {
+                    message += tr("  multi-GPU per-device estimate (current preset):") + QStringLiteral("\n");
+                    for (int d = 0; d < active_devices; ++d) {
+                        const double slice_gb = (double)alt.per_device_bytes[d] / (1024.0 * 1024.0 * 1024.0);
+                        const double cap_gb = dev_mem[d].ok ? dev_mem[d].free_gb * 0.95 : 0.0;
+                        message += tr("    GPU [%1]: ~%2 GB (95%% cap %3 GB)")
+                                       .arg(d)
+                                       .arg(QString::number(slice_gb, 'f', 2),
+                                            dev_mem[d].ok ? QString::number(cap_gb, 'f', 2) : tr("n/a"))
+                                 + QStringLiteral("\n");
+                    }
+                }
             }
             message += tr("  - reduce the tree (smaller raise limit or shallower stack).");
         }
