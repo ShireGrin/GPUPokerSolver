@@ -22,8 +22,8 @@
         <section class="range-editor-modal__section">
           <h3 class="range-editor-modal__section-title">Paint weight</h3>
           <div class="range-editor-modal__slider-row">
-            <input type="range" class="range-editor-modal__slider" data-weight-slider min="0" max="100" step="5" value="100" aria-label="Paint weight percentage" />
-            <output class="range-editor-modal__slider-value" data-weight-slider-value>100%</output>
+            <input type="range" class="range-editor-modal__slider" data-weight-slider min="0" max="1" step="0.05" value="1" aria-label="Paint weight percentage" />
+            <output class="range-editor-modal__slider-value" data-weight-value>100%</output>
           </div>
           <p class="range-editor-modal__hint">Click or drag across cells to paint. Right-click or drag over a fully-weighted cell to erase.</p>
         </section>
@@ -36,7 +36,7 @@
         <section class="range-editor-modal__section">
           <div class="range-editor-modal__section-head">
             <h3 class="range-editor-modal__section-title">TexasSolver text</h3>
-            <span class="range-editor-modal__sync-state" data-sync-state>Synced</span>
+            <span class="range-editor-modal__sync-state" data-text-status>Synced</span>
           </div>
           <textarea class="input range-editor-modal__textarea" data-solver-text rows="5" spellcheck="false" aria-label="TexasSolver range text"></textarea>
           <div class="range-editor-modal__text-actions">
@@ -48,8 +48,8 @@
 
         <section class="range-editor-modal__section range-editor-modal__section--actions">
           <button type="button" class="btn btn--danger" data-clear-range>Clear</button>
-          <button type="button" class="btn" data-cancel>Cancel</button>
-          <button type="button" class="btn btn--primary" data-save>Save range</button>
+          <button type="button" class="btn" data-cancel-range>Cancel</button>
+          <button type="button" class="btn btn--primary" data-apply-range>Save range</button>
         </section>
       </aside>
     </div>

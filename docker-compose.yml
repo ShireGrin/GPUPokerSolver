@@ -24,8 +24,8 @@ services:
     env_file:
       - .env
     environment:
-      DB_SOLVER_HOST: postgres_db
-      DB_SOLVER_PORT: 5432
+      DB_SOLVER_HOST: ${DB_SOLVER_DOCKER_HOST:-host.docker.internal}
+      DB_SOLVER_PORT: ${DB_SOLVER_DOCKER_PORT:-5432}
       DB_PT4_HOST: ${DB_PT4_DOCKER_HOST:-host.docker.internal}
       SOLVER_API_URL: ${SOLVER_DOCKER_URL:-http://host.docker.internal:8765}
     extra_hosts:
