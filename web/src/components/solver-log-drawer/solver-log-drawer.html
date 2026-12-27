@@ -1,0 +1,22 @@
+<section class="solver-log" data-solver-log-drawer>
+  <header class="solver-log__header">
+    <div class="solver-log__titles">
+      <h2 class="solver-log__title">Solver Log</h2>
+      <span class="solver-log__status" data-log-status>Idle</span>
+    </div>
+    <div class="solver-log__controls">
+      <span class="solver-log__count-badge" data-log-count-badge>0 lines</span>
+      <button type="button" class="btn btn--ghost solver-log__toggle" data-log-toggle aria-expanded="false" aria-controls="solver-log-body">Expand</button>
+    </div>
+  </header>
+
+  <div class="solver-log__toolbar" data-log-toolbar>
+    <button type="button" class="btn btn--ghost solver-log__autoscroll" data-log-autoscroll aria-pressed="true">Auto-scroll: On</button>
+    <button type="button" class="btn solver-log__clear" data-log-clear>Clear Log</button>
+  </div>
+
+  <div class="solver-log__body" id="solver-log-body" data-log-body hidden>
+    <div class="solver-log__terminal" data-log-terminal role="log" aria-live="polite" aria-atomic="false"></div>
+    <p class="solver-log__empty" data-log-empty>No solver output yet.</p>
+  </div>
+</section>
