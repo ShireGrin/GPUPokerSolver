@@ -92,5 +92,9 @@ public:
     // existing callers keep the legacy use_halffloats/use_fp16 behaviour.
     GpuPrecisionConfig gpuPrecisionConfig = GpuPrecisionConfig::fromFp16Toggle(false);
     bool gpuPrecisionConfigSet = false;
+    // Set to true when run() catches a solver exception (e.g. VRAM overflow)
+    // so MainWindow::onSolverJobFinished() does not open a StrategyExplorer on
+    // a failed/null solver.
+    bool last_mission_failed = false;
 };
 #endif // QSOLVERJOB_H

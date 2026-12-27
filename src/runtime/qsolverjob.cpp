@@ -21,6 +21,7 @@ PokerSolver* QSolverJob::get_solver(){
 void QSolverJob::run()
 {
     //QDebugStream qout(qDebug().noquote(), this->textEdit);
+    this->last_mission_failed = false;
     try{
         if(this->current_mission == MissionType::SOLVING){
             this->solving();
@@ -91,6 +92,7 @@ void QSolverJob::run()
         // GUI thread via a queued signal so MainWindow can log it, re-enable the
         // controls and show a non-crashing QMessageBox instead of tearing down Qt.
         const QString message = QString::fromLocal8Bit(error.what());
+        this->last_mission_failed = true;
         qDebug().noquote() << tr("Encountering error:");
         qDebug().noquote() << message << "\n";
         emit solveFailed(message);
@@ -98,6 +100,7 @@ void QSolverJob::run()
     catch (...)
     {
         const QString message = tr("Unknown solver error (non-std::exception).");
+        this->last_mission_failed = true;
         qDebug().noquote() << message << "\n";
         emit solveFailed(message);
     }

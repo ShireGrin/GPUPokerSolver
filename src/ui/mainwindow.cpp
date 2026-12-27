@@ -1046,6 +1046,12 @@ void MainWindow::openStrategyExplorer(bool maximized)
 
 void MainWindow::onSolverJobFinished()
 {
+    // Do not open the StrategyExplorer on a failed solve (e.g. VRAM overflow):
+    // the solver is null/stale and the failure is already reported via
+    // onSolveFailed().
+    if (qSolverJob && qSolverJob->last_mission_failed) {
+        return;
+    }
     if (qSolverJob && (qSolverJob->current_mission == QSolverJob::MissionType::SOLVING || qSolverJob->current_mission == QSolverJob::MissionType::LOAD_SOLVE)) {
         openStrategyExplorer(true);
     }
