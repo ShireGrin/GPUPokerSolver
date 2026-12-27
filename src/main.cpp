@@ -1,11 +1,28 @@
 #include "mainwindow.h"
 #include <QApplication>
+#include <QCoreApplication>
 #include <QTranslator>
 #include <QInputDialog>
 #include <string>
 #include <QSettings>
+#include <csignal>
+#include <atomic>
+#include <iostream>
 #include "include/tools/CommandLineTool.h"
 #include "include/tools/dbmanager.h"
+#include "include/server/SolverHttpServer.h"
+
+namespace {
+std::atomic<bool> g_server_should_stop{false};
+SolverHttpServer* g_active_server = nullptr;
+
+void handleServerSignal(int) {
+    g_server_should_stop.store(true);
+    if (g_active_server != nullptr) {
+        g_active_server->stop();
+    }
+}
+}
 
 
 void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QString &msg)
@@ -41,16 +58,32 @@ void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QS
 
 int main(int argc, char *argv[])
 {
-    // Check for --console flag before creating QApplication
+    // Check for --console / --server flags before creating QApplication
     bool console_mode = false;
+    bool server_mode = false;
     string mode = "holdem";
     string resource_dir = "./resources";
     string input_file;
+    string bind_host = "127.0.0.1";
+    int port = 8765;
 
     for(int i = 1; i < argc; i++) {
         string arg = argv[i];
         if(arg == "--console" || arg == "-c") {
             console_mode = true;
+        } else if(arg == "--server") {
+            server_mode = true;
+        } else if(arg == "--port") {
+            if(i + 1 < argc) {
+                try {
+                    port = std::stoi(argv[++i]);
+                } catch(const std::exception&) {
+                    cerr << "Invalid --port value" << endl;
+                    return 2;
+                }
+            }
+        } else if(arg == "--bind") {
+            if(i + 1 < argc) bind_host = argv[++i];
         } else if(arg == "--mode" || arg == "-m") {
             if(i + 1 < argc) mode = argv[++i];
         } else if(arg == "--resource-dir" || arg == "-r") {
@@ -62,12 +95,37 @@ int main(int argc, char *argv[])
             cout << "Usage: ./TexasSolverGui [options]" << endl;
             cout << "Options:" << endl;
             cout << "  --console, -c          Run in console mode (no GUI)" << endl;
+            cout << "  --server               Run the headless HTTP JSON server (no GUI)" << endl;
+            cout << "  --port <N>             Server port (default: 8765)" << endl;
+            cout << "  --bind <host>          Server bind address (default: 127.0.0.1)" << endl;
             cout << "  --mode, -m <mode>      Set mode: holdem or shortdeck (default: holdem)" << endl;
             cout << "  --resource-dir, -r <dir>  Set resource directory (default: ./resources)" << endl;
             cout << "  --input, -i <file>     Execute commands from file (console mode)" << endl;
             cout << "  --help, -h             Show this help" << endl;
             return 0;
         }
+    }
+
+    if(server_mode) {
+        QCoreApplication app(argc, argv);
+        SolverHttpServer server(bind_host, port);
+        g_active_server = &server;
+        std::signal(SIGINT, handleServerSignal);
+        std::signal(SIGTERM, handleServerSignal);
+        if(!server.start()) {
+            cerr << "Failed to start HTTP server on " << bind_host << ":" << port
+                 << ": " << server.lastError() << endl;
+            g_active_server = nullptr;
+            return 1;
+        }
+        cout << "=== TexasSolver HTTP Server Mode ===" << endl;
+        cout << "Listening on " << bind_host << ":" << server.boundPort() << endl;
+        cout << "Mode: " << mode << ", Resource dir: " << resource_dir << endl;
+        cout << "Press Ctrl+C to stop." << endl;
+        server.run();
+        server.stop();
+        g_active_server = nullptr;
+        return 0;
     }
 
     if(console_mode) {

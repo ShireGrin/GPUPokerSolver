@@ -1,0 +1,196 @@
+"""End-to-end smoke test for the headless SolverHttpServer.
+
+Uses only the Python standard library. Starts the solver binary with
+`--server --port <ephemeral>` and verifies:
+
+  GET  /health
+  POST /tree/build
+  POST /tree/estimate
+  POST /solve/start
+  GET  /solve/status
+  GET  /solve/node
+
+Defaults to a tiny river spot with the CPU PCfr engine so the test finishes
+quickly and does not require GPU/HIP hardware.
+"""
+
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TINY_BOARD = "2c,7d,9h,As,Kd"
+TINY_RANGE_OOP = "AA,KK,QQ,JJ,TT"
+TINY_RANGE_IP = "99,88,77,66,55"
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def http_json(url, method="GET", payload=None, timeout=15.0):
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8")
+            return resp.status, json.loads(body) if body else {}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8")
+        try:
+            parsed = json.loads(body) if body else {}
+        except json.JSONDecodeError:
+            parsed = {"raw": body}
+        return exc.code, parsed
+
+
+def wait_for_health(base_url, proc, deadline_s=15.0):
+    deadline = time.time() + deadline_s
+    last_error = None
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"server exited early with code {proc.returncode}")
+        try:
+            status, body = http_json(base_url + "/health", timeout=2.0)
+            if status == 200 and body.get("status") == "ok":
+                return body
+        except (urllib.error.URLError, OSError) as exc:
+            last_error = exc
+        time.sleep(0.1)
+    raise RuntimeError(f"server did not become healthy: {last_error!r}")
+
+
+def assert_eq(actual, expected, label):
+    if actual != expected:
+        raise AssertionError(f"{label}: expected {expected!r}, got {actual!r}")
+
+
+def run_smoke(binary, port, engine, iterations, timeout_s):
+    base_url = f"http://127.0.0.1:{port}"
+    cmd = [
+        binary,
+        "--server",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        str(port),
+        "--mode",
+        "holdem",
+    ]
+    print(f"[test_server] starting: {' '.join(cmd)}")
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        health = wait_for_health(base_url, proc)
+        print(f"[test_server] /health ok: {health!r}")
+
+        build_payload = {
+            "board": TINY_BOARD,
+            "range_oop": TINY_RANGE_OOP,
+            "range_ip": TINY_RANGE_IP,
+            "initial_round": 3,
+            "engine": engine,
+        }
+        status, body = http_json(base_url + "/tree/build", "POST", build_payload)
+        assert_eq(status, 200, "/tree/build HTTP status")
+        assert_eq(body.get("status"), "ok", "/tree/build status")
+        print(f"[test_server] /tree/build ok: {body!r}")
+
+        estimate_payload = {"engine": engine}
+        status, body = http_json(base_url + "/tree/estimate", "POST", estimate_payload)
+        assert_eq(status, 200, "/tree/estimate HTTP status")
+        print(f"[test_server] /tree/estimate ok: {body!r}")
+
+        solve_payload = {
+            "engine": engine,
+            "iterations": iterations,
+            "accuracy": 0.5,
+            "log_interval": 1,
+            "threads": 1,
+        }
+        status, body = http_json(base_url + "/solve/start", "POST", solve_payload)
+        assert_eq(status, 202, "/solve/start HTTP status")
+        assert_eq(body.get("status"), "started", "/solve/start status")
+        print(f"[test_server] /solve/start ok: {body!r}")
+
+        deadline = time.time() + timeout_s
+        final_status = None
+        while time.time() < deadline:
+            status, body = http_json(base_url + "/solve/status")
+            assert_eq(status, 200, "/solve/status HTTP status")
+            state = body.get("state")
+            if state in ("solved", "error"):
+                final_status = body
+                break
+            time.sleep(0.2)
+        assert final_status is not None, "/solve/status produced no response"
+        assert_eq(final_status.get("state"), "solved", "/solve/status final state")
+        print(f"[test_server] /solve/status ok: {final_status!r}")
+
+        status, body = http_json(base_url + "/solve/node")
+        assert_eq(status, 200, "/solve/node HTTP status")
+        assert "type" in body, "/solve/node missing type"
+        assert "strategy" in body, "/solve/node missing strategy"
+        print(f"[test_server] /solve/node ok: type={body.get('type')}")
+
+        print("[test_server] SMOKE TEST PASSED")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        output = proc.stdout.read() if proc.stdout else ""
+        if output:
+            print("[test_server] server output:")
+            print(output)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Smoke test the headless solver HTTP server")
+    parser.add_argument(
+        "--binary",
+        default=os.path.join("build", "GPUPokerSolver"),
+        help="Path to the GPUPokerSolver binary",
+    )
+    parser.add_argument("--port", type=int, default=0, help="Port to bind (0 = ephemeral)")
+    parser.add_argument("--engine", default="cpu_pcfr", help="Solver engine (default: cpu_pcfr)")
+    parser.add_argument("--iterations", type=int, default=20, help="Iterations to run")
+    parser.add_argument("--timeout", type=float, default=120.0, help="Solve timeout in seconds")
+    args = parser.parse_args()
+
+    if not os.path.exists(args.binary):
+        print(
+            f"[test_server] binary not found: {args.binary} (pass --binary)",
+            file=sys.stderr,
+        )
+        return 1
+
+    port = args.port or free_port()
+    try:
+        run_smoke(args.binary, port, args.engine, args.iterations, args.timeout)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[test_server] FAILED: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
