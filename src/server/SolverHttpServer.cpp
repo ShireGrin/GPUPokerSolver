@@ -809,6 +809,18 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
         int compairer_lines = 2598961;
         std::string base_dir = resource_dir_.empty() ? "./resources" : resource_dir_;
         while (base_dir.size() > 1 && base_dir.back() == '/') base_dir.pop_back();
+        const std::string probe_rel = (toLower(mode_) == "shortdeck" || toLower(mode_) == "short_deck")
+            ? "/compairer/card5_dic_zipped_shortdeck.bin"
+            : "/compairer/card5_dic_zipped.bin";
+        if (::access((base_dir + probe_rel).c_str(), R_OK) != 0) {
+            const char* fallbacks[] = {"./src/resources", "../src/resources", "./resources"};
+            for (const char* cand : fallbacks) {
+                if (::access((std::string(cand) + probe_rel).c_str(), R_OK) == 0) {
+                    base_dir = cand;
+                    break;
+                }
+            }
+        }
         std::string compairer_file = base_dir + "/compairer/card5_dic_sorted.txt";
         std::string compairer_bin = base_dir + "/compairer/card5_dic_zipped.bin";
         if (toLower(mode_) == "shortdeck" || toLower(mode_) == "short_deck") {
@@ -1151,13 +1163,13 @@ void SolverHttpServer::handleSolveStart(const HttpRequest& request, int client_f
         if (gpu_mode == "single") {
             launch_options.mode = GpuLaunchMode::Single;
             launch_options.device_count = 0;
-        } else if (gpu_mode == "all" || gpu_mode == "multi_all") {
+        } else if (gpu_mode == "multi" || gpu_mode == "all" || gpu_mode == "multi_all") {
             launch_options.mode = GpuLaunchMode::MultiAll;
             launch_options.device_count = 0;
         } else if (gpu_mode == "count" || gpu_mode == "multi_count") {
             launch_options.mode = GpuLaunchMode::MultiCount;
             launch_options.device_count = gpu_count;
-        } else if (gpu_mode == "env" || gpu_mode == "environment") {
+        } else if (gpu_mode == "auto" || gpu_mode == "env" || gpu_mode == "environment") {
             launch_options.mode = GpuLaunchMode::Environment;
             launch_options.device_count = 0;
         } else {
