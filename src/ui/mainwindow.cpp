@@ -1120,65 +1120,253 @@ float iso_corh(QString board){
 
 void MainWindow::on_estimateMemoryButtom_clicked()
 {
-    long long memory_float = this->qSolverJob->estimate_tree_memory(this->ui->ipRangeText->toPlainText(),this->ui->oopRangeText->toPlainText(),this->ui->boardText->toPlainText());
-    // float32 should take 4bytes
-    float corh = 1;
-    if(this->ui->useIsoCheck->isChecked()){
-        corh =iso_corh(this->ui->boardText->toPlainText());
-    }
-    int use_halffloats = this->ui->useHalfFloats_box->currentIndex();
-    if (this->ui->solverTypeComboBox->currentData().toInt() == static_cast<int>(SolverEngine::GPU_HIP)) {
-        GpuPrecisionPreset preset = static_cast<GpuPrecisionPreset>(this->ui->gpuPrecisionComboBox->currentData().toInt());
-        use_halffloats = (preset == GpuPrecisionPreset::FP32) ? 0 : 2;
-        // Phase 1 Optimization: GPU no longer uses d_strategies, reducing trainable buffers by 33%
-        memory_float = (long long)((double)memory_float * (2.0 / 3.0));
-    }
-    switch(use_halffloats){
-    case 0:
-        break;
-    case 1:
-        corh *= 0.75;
-        break;
-    case 2:
-        corh *= 0.5;
-        break;
-    }
-    float memory_mb = (float)memory_float / 1024 / 1024 * corh * 4 ;
-    float memory_gb = (float)memory_float / 1024 / 1024 / 1024 * corh * 4;
-    QString message;
-    if(memory_gb == 0){
-        message = tr("Please build tree first.");
-    }else if(memory_gb < 1){
-        message = tr("Estimated Memory Usage: ") + QString::number(memory_mb,'f',0) + tr(" Mb") +
-                tr("\nRebuild tree to have changed optimization options take effect!");
-    }else{
-        message = tr("Estimated Memory Usage: ") + QString::number(memory_gb,'f',1) + tr(" Gb") +
-                tr("\nRebuild tree to have changed optimization options take effect!");
+    if (this->qSolverJob == nullptr) {
+        return;
     }
 
-    // Dynamic RAM Comparison
-    double ram_gb = 0.0;
+    // Total system RAM (host) via sysconf, used for the CPU tree and as a
+    // one-line note for the GPU path.
+    double system_ram_gb = 0.0;
 #ifdef Q_OS_UNIX
     long long pages = sysconf(_SC_PHYS_PAGES);
     long long page_size = sysconf(_SC_PAGE_SIZE);
     if (pages > 0 && page_size > 0) {
-        ram_gb = (double)(pages * page_size) / (1024.0 * 1024.0 * 1024.0);
+        system_ram_gb = (double)(pages * page_size) / (1024.0 * 1024.0 * 1024.0);
     }
 #endif
 
-    if (ram_gb > 0.0 && memory_gb > 0.0) {
-        if (memory_gb > ram_gb * 0.8) {
-            message += tr("\n\nWARNING: Estimated memory usage (") + QString::number(memory_gb, 'f', 1) + tr(" GB) is very close to or exceeds your total system RAM (") +
-                       QString::number(ram_gb, 'f', 1) + tr(" GB).\nWe strongly recommend selecting 'speed' (half-floats) or 'speed and accuracy' under 'Save memory at cost of' to avoid system instability or crash.");
-        } else {
-            message += tr("\n\nSystem RAM check: Your system has ") + QString::number(ram_gb, 'f', 1) + tr(" GB of total RAM, which is sufficient for this tree size.");
+    const bool is_gpu_hip = this->ui->solverTypeComboBox->currentData().toInt() == static_cast<int>(SolverEngine::GPU_HIP);
+
+    if (!is_gpu_hip) {
+        // ---- CPU solver path: estimate the host CPU tree memory ----
+        long long memory_float = this->qSolverJob->estimate_tree_memory(
+            this->ui->ipRangeText->toPlainText(),
+            this->ui->oopRangeText->toPlainText(),
+            this->ui->boardText->toPlainText());
+        if (memory_float <= 0) {
+            QMessageBox msgBox;
+            msgBox.setText(tr("Please build tree first."));
+            msgBox.exec();
+            return;
+        }
+
+        // float32 should take 4 bytes
+        float corh = 1.0f;
+        if (this->ui->useIsoCheck->isChecked()) {
+            corh = iso_corh(this->ui->boardText->toPlainText());
+        }
+        switch (this->ui->useHalfFloats_box->currentIndex()) {
+        case 1: corh *= 0.75f; break;
+        case 2: corh *= 0.5f;  break;
+        default: break;
+        }
+
+        const double cpu_bytes = (double)memory_float * (double)corh * 4.0;
+        const double cpu_gb = cpu_bytes / (1024.0 * 1024.0 * 1024.0);
+        const QString cpu_precision = this->ui->useHalfFloats_box->currentText();
+
+        QString message;
+        message += tr("Engine: CPU (PCfrSolver)") + QStringLiteral("\n");
+        message += tr("Precision: %1").arg(cpu_precision) + QStringLiteral("\n");
+        message += tr("Isomorphism: %1").arg(this->ui->useIsoCheck->isChecked() ? tr("on") : tr("off")) + QStringLiteral("\n");
+        message += tr("Estimated CPU tree memory: %1 GB").arg(QString::number(cpu_gb, 'f', 2)) + QStringLiteral("\n");
+        if (system_ram_gb > 0.0) {
+            message += tr("System RAM: %1 GB total").arg(QString::number(system_ram_gb, 'f', 1)) + QStringLiteral("\n\n");
+            if (cpu_gb > system_ram_gb * 0.8) {
+                message += tr("WARNING: Estimated CPU tree memory (%1 GB) is very close to or exceeds your total system RAM (%2 GB).\n")
+                               .arg(QString::number(cpu_gb, 'f', 2), QString::number(system_ram_gb, 'f', 1))
+                         + tr("We strongly recommend selecting 'speed' (half-floats) or 'speed and accuracy' under 'Save memory at cost of' to avoid system instability or crash.");
+            } else {
+                message += tr("System RAM check: %1 GB is sufficient for this CPU tree size.").arg(QString::number(system_ram_gb, 'f', 1));
+            }
+        }
+        message += tr("\nRebuild tree to have changed optimization options take effect!");
+
+        qDebug().noquote() << message;
+        QMessageBox msgBox;
+        msgBox.setText(message);
+        msgBox.exec();
+        return;
+    }
+
+    // ---- GPU (AMD HipPCfrSolver) path: solver-aware VRAM estimate ----
+    const GpuPrecisionPreset preset = static_cast<GpuPrecisionPreset>(this->ui->gpuPrecisionComboBox->currentData().toInt());
+    const QString preset_name = QString::fromLatin1(gpuPrecisionPresetName(preset));
+    const GpuLaunchOptions launch_opts = this->currentGpuLaunchOptions();
+
+#ifdef USE_GPU_HIP
+    const int visible_devices = hip_get_device_count();
+
+    // Resolve the effective active device count for the launch options the
+    // user selected. Mirrors HipPCfrSolver::selectActiveDevices() intent.
+    int requested = 1;
+    QString mode_name;
+    switch (launch_opts.mode) {
+    case GpuLaunchMode::Single:
+        requested = 1;
+        mode_name = tr("Single GPU");
+        break;
+    case GpuLaunchMode::MultiAll:
+        requested = (visible_devices > 0) ? visible_devices : 1;
+        mode_name = tr("All compatible GPUs");
+        break;
+    case GpuLaunchMode::MultiCount:
+        requested = std::max(1, launch_opts.device_count);
+        mode_name = tr("Custom count (%1)").arg(requested);
+        break;
+    case GpuLaunchMode::Environment:
+    default: {
+        mode_name = tr("Env default (GPUPOKER_MULTI_GPU)");
+        const QByteArray env = qgetenv("GPUPOKER_MULTI_GPU").trimmed();
+        if (!env.isEmpty()) {
+            bool ok = false;
+            const int env_val = env.toInt(&ok);
+            if (ok) {
+                requested = (env_val <= 1) ? 1 : env_val;
+            } else {
+                // non-numeric / "all": request all visible devices
+                requested = (visible_devices > 0) ? visible_devices : 1;
+            }
+        }
+        break;
+    }
+    }
+
+    int active_devices = 1;
+    if (requested > 1 && visible_devices >= 2) {
+        active_devices = std::min(requested, visible_devices);
+    }
+
+    // The estimate helper reports the whole-tree demand plus per-device slices
+    // based on the solver's own partition state. Use the estimate's device
+    // count when the live tree has already been partitioned.
+    HipPCfrSolver::GpuVramEstimate est;
+    bool have_solver_estimate = false;
+    {
+        PokerSolver* ps = this->qSolverJob->get_solver();
+        auto solver_base = ps ? ps->get_solver() : nullptr;
+        auto hip_solver = std::dynamic_pointer_cast<HipPCfrSolver>(solver_base);
+        if (hip_solver) {
+            est = hip_solver->estimateGpuVram();
+            have_solver_estimate = true;
+            if (est.active_device_count > 1) {
+                active_devices = est.active_device_count;
+            }
         }
     }
+
+    // Query live free/total VRAM for each active device.
+    struct DevMem { int id; bool ok; double free_gb; double total_gb; };
+    std::vector<DevMem> dev_mem;
+    double combined_free_gb = 0.0;
+    double combined_total_gb = 0.0;
+    double combined_cap_gb = 0.0;
+    for (int i = 0; i < active_devices; ++i) {
+        size_t free_bytes = 0;
+        size_t total_bytes = 0;
+        DevMem dm{i, false, 0.0, 0.0};
+        if (hip_get_device_mem_info(i, &free_bytes, &total_bytes)) {
+            dm.ok = true;
+            dm.free_gb = (double)free_bytes / (1024.0 * 1024.0 * 1024.0);
+            dm.total_gb = (double)total_bytes / (1024.0 * 1024.0 * 1024.0);
+            combined_free_gb += dm.free_gb;
+            combined_total_gb += dm.total_gb;
+            combined_cap_gb += dm.free_gb * 0.95;
+        }
+        dev_mem.push_back(dm);
+    }
+
+    const double estimated_total_gb = have_solver_estimate
+        ? (double)est.total_bytes / (1024.0 * 1024.0 * 1024.0)
+        : 0.0;
+
+    QString message;
+    message += tr("Engine: GPU (AMD HipPCfrSolver)") + QStringLiteral("\n");
+    message += tr("Precision preset: %1").arg(preset_name) + QStringLiteral("\n");
+    message += tr("GPU mode: %1").arg(mode_name) + QStringLiteral("\n");
+    message += tr("Active GPU(s): %1 of %2 visible").arg(active_devices).arg(visible_devices) + QStringLiteral("\n\n");
+
+    if (!have_solver_estimate) {
+        message += tr("Please build the GPU solver first to get an accurate per-buffer VRAM estimate.") + QStringLiteral("\n");
+    } else {
+        message += tr("Estimated total GPU VRAM: %1 GB").arg(QString::number(estimated_total_gb, 'f', 2)) + QStringLiteral("\n");
+        if (active_devices > 1 && est.per_device_bytes.size() == (size_t)active_devices) {
+            const double per_dev_gb = (double)est.per_device_bytes[0] / (1024.0 * 1024.0 * 1024.0);
+            message += tr("Per-GPU slice: ~%1 GB (combined %2 GB)")
+                           .arg(QString::number(per_dev_gb, 'f', 2),
+                                QString::number((double)est.combined_demand_bytes / (1024.0 * 1024.0 * 1024.0), 'f', 2))
+                     + QStringLiteral("\n");
+        }
+    }
+
+    // Live VRAM report.
+    message += QStringLiteral("\n");
+    for (const auto& dm : dev_mem) {
+        if (dm.ok) {
+            message += tr("GPU [%1] live VRAM: %2 GB free / %3 GB total")
+                           .arg(dm.id)
+                           .arg(QString::number(dm.free_gb, 'f', 2), QString::number(dm.total_gb, 'f', 2))
+                     + QStringLiteral("\n");
+        } else {
+            message += tr("GPU [%1] live VRAM: query failed").arg(dm.id) + QStringLiteral("\n");
+        }
+    }
+    if (active_devices > 1) {
+        message += tr("Combined live VRAM: %1 GB free / %2 GB total")
+                       .arg(QString::number(combined_free_gb, 'f', 2), QString::number(combined_total_gb, 'f', 2))
+                 + QStringLiteral("\n");
+    }
+
+    // Fit verdict against the 95% free-VRAM cap.
+    const double estimated_for_fit_gb = (active_devices > 1 && est.combined_demand_bytes > 0)
+        ? (double)est.combined_demand_bytes / (1024.0 * 1024.0 * 1024.0)
+        : estimated_total_gb;
+    message += QStringLiteral("\n");
+    if (have_solver_estimate && combined_cap_gb > 0.0) {
+        if (estimated_for_fit_gb <= combined_cap_gb) {
+            message += tr("Fit: OK — estimated demand fits within 95% of free VRAM.");
+        } else {
+            message += tr("WARNING: estimated demand (%1 GB) exceeds the 95%% free-VRAM cap (%2 GB).")
+                           .arg(QString::number(estimated_for_fit_gb, 'f', 2), QString::number(combined_cap_gb, 'f', 2))
+                     + QStringLiteral("\n");
+            message += tr("Fitting alternatives:") + QStringLiteral("\n");
+            // Concrete lower-precision estimates, scaled from the current total.
+            auto scaled_gb = [&](double factor) {
+                return QString::number(estimated_total_gb * factor, 'f', 2);
+            };
+            if (preset != GpuPrecisionPreset::FP16) {
+                message += tr("  - fp16: ~%1 GB").arg(scaled_gb(0.5)) + QStringLiteral("\n");
+            }
+            if (preset != GpuPrecisionPreset::BF16) {
+                message += tr("  - bf16: ~%1 GB").arg(scaled_gb(0.5)) + QStringLiteral("\n");
+            }
+            if (preset != GpuPrecisionPreset::MIXED_COMPACT) {
+                message += tr("  - mixed_fp8: ~%1 GB").arg(scaled_gb(0.375)) + QStringLiteral("\n");
+            }
+            if (active_devices < visible_devices) {
+                message += tr("  - enable Multi-GPU (All compatible GPUs / custom count) to split across %1 devices").arg(visible_devices) + QStringLiteral("\n");
+            }
+            message += tr("  - reduce the tree (larger raise limit or shallower stack).");
+        }
+    } else {
+        message += tr("Fit: unable to compare (no live VRAM info or no solver estimate yet).");
+    }
+
+    if (system_ram_gb > 0.0) {
+        message += QStringLiteral("\n") + tr("System RAM note: host has %1 GB total (used for the CPU-side tree copy).").arg(QString::number(system_ram_gb, 'f', 1));
+    }
+
+    message += QStringLiteral("\n") + tr("Rebuild tree to have changed optimization options take effect!");
 
     qDebug().noquote() << message;
     QMessageBox msgBox;
     msgBox.setText(message);
     msgBox.exec();
+#else
+    QMessageBox msgBox;
+    msgBox.setText(tr("GPU (AMD HipPCfrSolver) selected, but this build was compiled without USE_GPU_HIP.\nPlease build with HIP support or choose a CPU solver."));
+    msgBox.exec();
+#endif
 }
 
 void MainWindow::on_selectBoardButton_clicked()
