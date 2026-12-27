@@ -72,6 +72,9 @@ class HipPCfrSolver : public PCfrSolver {
             int active_device_count = 1;
             std::vector<size_t> per_device_bytes; // slice per active device
             size_t combined_demand_bytes = 0;     // sum of per-device slices
+            int turn_chunk_k = 1;
+            size_t unchunked_scratch_bytes = 0;
+            size_t chunked_scratch_bytes = 0;
         };
         GpuVramEstimate estimateGpuVram() const;
 
@@ -110,6 +113,19 @@ class HipPCfrSolver : public PCfrSolver {
             std::vector<int>& out_level_begin,
             std::vector<int>& out_level_end,
             std::vector<size_t>* out_slice_bytes = nullptr);
+
+        struct AdaptiveTurnChunkDecision {
+            int k = 1;
+            bool requested_auto = true;
+            size_t unchunked_scratch_bytes = 0;
+            size_t chunked_scratch_bytes = 0;
+        };
+        static AdaptiveTurnChunkDecision chooseAdaptiveTurnChunkK(
+            size_t persistent_bytes,
+            size_t unchunked_scratch_bytes,
+            size_t cap95_bytes,
+            bool is_flop_tree,
+            int active_device_count);
 
     private:
         void buildGpuStates();
@@ -235,6 +251,7 @@ class HipPCfrSolver : public PCfrSolver {
         // M1: single device; M2 will partition levels across devices.
         std::vector<DeviceBuffers> device_buffers;
         int active_device_count = 1;
+        AdaptiveTurnChunkDecision turn_chunk_decision_;
 
         // M3: read-only telemetry snapshot state (copy-on-read, mutex guarded).
         void refreshGpuTelemetrySnapshot(bool query_vram);

@@ -18,6 +18,93 @@
 #include <thread>
 #include <unordered_map>
 #include <include/solver/HipSymbols.h>
+#include <cstdlib>
+
+namespace {
+
+bool parseTurnChunkEnv(int& outK, bool& outAuto) {
+    outK = 1;
+    outAuto = true;
+    const char* env = std::getenv("GPUPOKER_TURN_CHUNKS");
+    if (!env || env[0] == '\0') return false;
+    std::string val(env);
+    std::string lower = val;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return (char)std::tolower(c); });
+    if (lower == "auto") {
+        outAuto = true;
+        return true;
+    }
+    char* end = nullptr;
+    long parsed = std::strtol(val.c_str(), &end, 10);
+    if (end && *end == '\0' && parsed >= 1 && parsed <= 49) {
+        outK = (int)parsed;
+        outAuto = false;
+        return true;
+    }
+    return false;
+}
+
+size_t ceilDivSize(size_t num, size_t den) {
+    if (den == 0) return num;
+    return (num + den - 1) / den;
+}
+
+} // namespace
+
+HipPCfrSolver::AdaptiveTurnChunkDecision HipPCfrSolver::chooseAdaptiveTurnChunkK(
+    size_t persistent_bytes,
+    size_t unchunked_scratch_bytes,
+    size_t cap95_bytes,
+    bool is_flop_tree,
+    int active_device_count)
+{
+    AdaptiveTurnChunkDecision dec;
+    dec.unchunked_scratch_bytes = unchunked_scratch_bytes;
+    dec.chunked_scratch_bytes = unchunked_scratch_bytes;
+    dec.requested_auto = true;
+    dec.k = 1;
+
+    int envK = 1;
+    bool envAuto = true;
+    if (parseTurnChunkEnv(envK, envAuto)) {
+        dec.requested_auto = envAuto;
+        if (!envAuto) {
+            dec.k = envK;
+            dec.chunked_scratch_bytes = ceilDivSize(unchunked_scratch_bytes, (size_t)dec.k);
+            return dec;
+        }
+    }
+
+    if (!is_flop_tree || active_device_count > 1) {
+        dec.k = 1;
+        dec.chunked_scratch_bytes = unchunked_scratch_bytes;
+        return dec;
+    }
+
+    const size_t two_gib = (size_t)2 * 1024 * 1024 * 1024;
+    const double persistent_d = (double)persistent_bytes;
+    const double unchunked_d = (double)unchunked_scratch_bytes;
+    const double cap_d = (double)cap95_bytes;
+    if (persistent_d + unchunked_d <= cap_d * 0.85 && unchunked_scratch_bytes <= two_gib) {
+        dec.k = 1;
+        dec.chunked_scratch_bytes = unchunked_scratch_bytes;
+        return dec;
+    }
+
+    static const int candidates[] = {2, 4, 7, 10, 14, 25, 49};
+    for (int k : candidates) {
+        size_t chunked = ceilDivSize(unchunked_scratch_bytes, (size_t)k);
+        if (persistent_d + (double)chunked * 1.08 <= cap_d) {
+            dec.k = k;
+            dec.chunked_scratch_bytes = chunked;
+            return dec;
+        }
+    }
+    dec.k = 49;
+    dec.chunked_scratch_bytes = ceilDivSize(unchunked_scratch_bytes, (size_t)49);
+    return dec;
+}
 
 HipPCfrSolver::HipPCfrSolver(
         std::shared_ptr<GameTree> tree,
@@ -2032,9 +2119,11 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVram() const {
     est.regrets_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)total_trainable_size);
     est.cum_strategies_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
     est.locked_bytes = (size_t)std::max(1, (total_trainable_size + 7) / 8);
-    est.reach_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size) * 2
-        + gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
-    est.utilities_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size) * 2;
+    size_t reach_level_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size);
+    size_t util_level_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
+    size_t unchunked_scratch = std::max(reach_level_bytes, util_level_bytes) * 2;
+    est.reach_bytes = unchunked_scratch + gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
+    est.utilities_bytes = 0;
     est.leaf_utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
     est.showdown_bytes = h_showdowns.size() * sizeof(ShowdownPrecalc)
         + h_showdown_combs.size() * sizeof(GpuShowdownComb);
@@ -2042,6 +2131,12 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVram() const {
     est.total_bytes = est.states_bytes + est.regrets_bytes + est.cum_strategies_bytes + est.locked_bytes
         + est.reach_bytes + est.utilities_bytes + est.leaf_utilities_bytes
         + est.showdown_bytes + est.map_bytes;
+    est.unchunked_scratch_bytes = unchunked_scratch;
+    est.turn_chunk_k = turn_chunk_decision_.k;
+    est.chunked_scratch_bytes = turn_chunk_decision_.chunked_scratch_bytes;
+    if (est.chunked_scratch_bytes < unchunked_scratch && unchunked_scratch >= est.chunked_scratch_bytes) {
+        est.total_bytes = est.total_bytes - unchunked_scratch + est.chunked_scratch_bytes;
+    }
 
     est.active_device_count = std::max(1, active_device_count);
     if (est.active_device_count > 1) {
@@ -2194,7 +2289,8 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
     // Part 1: reach and utility ping-pong buffers are aliased onto one shared pair.
     size_t reach_level_bytes = gpuBufferBytes(precision.reach, (size_t)max_level_size * (size_t)total_node_data_size);
     size_t util_level_bytes = gpuBufferBytes(precision.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
-    est.reach_bytes = std::max(reach_level_bytes, util_level_bytes) * 2
+    const size_t unchunked_scratch = std::max(reach_level_bytes, util_level_bytes) * 2;
+    est.reach_bytes = unchunked_scratch
         + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
     est.utilities_bytes = 0;
     est.leaf_utilities_bytes = gpuBufferBytes(precision.leaf_utilities, (size_t)total_leaves * (size_t)total_node_data_size);
@@ -2206,6 +2302,29 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
         + est.showdown_bytes + est.map_bytes;
 
     est.active_device_count = std::max(1, active_device_count);
+    size_t cap95_bytes = 0;
+    if (!device_free_bytes.empty()) {
+        cap95_bytes = (size_t)((double)device_free_bytes[0] * 0.95);
+    } else {
+        size_t free_b = 0, total_b = 0;
+        if (hipMemGetInfo(&free_b, &total_b) == hipSuccess) {
+            cap95_bytes = (size_t)((double)free_b * 0.95);
+        }
+    }
+    const size_t persistent_bytes = est.states_bytes + est.regrets_bytes + est.cum_strategies_bytes
+        + est.locked_bytes + est.leaf_utilities_bytes + est.showdown_bytes + est.map_bytes
+        + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
+    const bool is_flop_tree = (initial_board_size <= 3);
+    est.turn_chunk_k = chooseAdaptiveTurnChunkK(
+        persistent_bytes,
+        unchunked_scratch,
+        cap95_bytes,
+        is_flop_tree,
+        est.active_device_count).k;
+    est.unchunked_scratch_bytes = unchunked_scratch;
+    est.chunked_scratch_bytes = ceilDivSize(unchunked_scratch, (size_t)std::max(1, est.turn_chunk_k));
+    est.reach_bytes = est.chunked_scratch_bytes + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
+    est.total_bytes = persistent_bytes + est.chunked_scratch_bytes;
     if (est.active_device_count > 1 && num_levels >= est.active_device_count) {
         LevelPartitionInput in;
         in.states = counts.states;
@@ -2239,6 +2358,14 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
 void HipPCfrSolver::printExpectedVramUsage() {
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
+    // Runtime adaptive K selection is performed before allocation so the
+    // estimator and allocator share one decision.
+    size_t free_probe = 0, total_probe = 0;
+    size_t cap95_probe = 0;
+    if (hipMemGetInfo(&free_probe, &total_probe) == hipSuccess) {
+        cap95_probe = (size_t)((double)free_probe * 0.95);
+    }
+
     // 1. Calculate bytes for each discrete allocation (per-family formats)
     size_t states_bytes = h_states.size() * sizeof(GpuState);
     size_t regrets_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)total_trainable_size);
@@ -2257,6 +2384,24 @@ void HipPCfrSolver::printExpectedVramUsage() {
     size_t util_level_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
     size_t scratch_bytes = std::max(reach_level_bytes, util_level_bytes) * 2;
     size_t reach_probs_bytes = scratch_bytes + root_reach_probs_bytes;
+
+    const size_t persistent_probe = states_bytes + regrets_bytes + cum_strategies_bytes + locked_bytes
+        + gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size)
+        + h_showdowns.size() * sizeof(ShowdownPrecalc)
+        + h_showdown_combs.size() * sizeof(GpuShowdownComb)
+        + (size_t)total_node_data_size * (sizeof(GpuRangeCard) + sizeof(int))
+        + root_reach_probs_bytes;
+    const bool is_flop_tree = (initial_board.size() <= 3);
+    turn_chunk_decision_ = chooseAdaptiveTurnChunkK(
+        persistent_probe,
+        scratch_bytes,
+        cap95_probe,
+        is_flop_tree,
+        active_device_count);
+    if (turn_chunk_decision_.chunked_scratch_bytes < scratch_bytes) {
+        scratch_bytes = turn_chunk_decision_.chunked_scratch_bytes;
+        reach_probs_bytes = scratch_bytes + root_reach_probs_bytes;
+    }
     
     // leaf utilities
     size_t utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
@@ -2284,6 +2429,13 @@ void HipPCfrSolver::printExpectedVramUsage() {
                        << "  leaf_utilities: " << gpuStorageFormatName(precision_.leaf_utilities);
     qDebug().noquote() << "Total Game States:       " << h_states.size();
     qDebug().noquote() << "Total Trainable Slots:   " << total_trainable_size;
+    qDebug().noquote() << "Turn Chunk K:            " << turn_chunk_decision_.k
+                       << " (auto=" << (turn_chunk_decision_.requested_auto ? "yes" : "no") << ")";
+    qDebug().noquote() << "Scratch Bytes:           "
+                       << static_cast<double>(turn_chunk_decision_.unchunked_scratch_bytes) / (1024.0 * 1024.0)
+                       << " MB -> "
+                       << static_cast<double>(turn_chunk_decision_.chunked_scratch_bytes) / (1024.0 * 1024.0)
+                       << " MB";
     qDebug().noquote() << "Private Hand Combos:     " << total_node_data_size << " (Ranges OOP + IP)";
     qDebug().noquote() << "------------------------------------------------------------------------------------------";
     qDebug().noquote() << "d_states Buffer:         " << static_cast<double>(states_bytes) / (1024.0 * 1024.0) << " MB";
