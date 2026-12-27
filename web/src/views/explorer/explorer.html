@@ -4,6 +4,10 @@
       <h1>Strategy &amp; Lock</h1>
       <p>Browse the solved game tree, inspect combo strategy and EV, then lock actions and re-solve.</p>
     </div>
+    <div class="explorer-header__toolbar" data-explorer-toolbar role="toolbar" aria-label="Explorer actions">
+      <button type="button" class="btn" data-dump-csv disabled>Dump CSV</button>
+      <button type="button" class="btn btn--primary" data-save-solve>Save Solve</button>
+    </div>
   </header>
 
   <div class="explorer-empty" data-empty-state hidden>
@@ -47,7 +51,10 @@
         <section class="explorer-heatmap-panel" aria-label="Strategy and EV heatmap">
           <div class="explorer-panel-head">
             <h2>Range Heatmap</h2>
-            <span class="explorer-chip" data-heatmap-status>Waiting for node</span>
+            <div class="explorer-panel-head__actions">
+              <span class="explorer-chip" data-heatmap-status>Waiting for node</span>
+              <button type="button" class="btn btn--ghost" data-save-solve>Save Solve</button>
+            </div>
           </div>
           <div class="explorer-heatmap-host" data-heatmap-host></div>
         </section>
@@ -64,18 +71,7 @@
         </section>
 
         <section class="explorer-tabpanel" role="tabpanel" data-tabpanel="lock" hidden>
-          <div class="explorer-lock" data-lock-panel>
-            <div class="explorer-lock__summary" data-lock-summary>
-              <span>No hand class selected.</span>
-            </div>
-            <div class="explorer-lock__actions">
-              <button type="button" class="btn btn--primary" data-lock-apply disabled>Apply Lock</button>
-              <button type="button" class="btn" data-lock-clear>Clear Locks</button>
-              <button type="button" class="btn btn--accent" data-lock-resolve>Re-Solve</button>
-            </div>
-            <div class="explorer-lock__status" data-lock-status role="status" aria-live="polite"></div>
-            <div class="explorer-lock__sliders" data-lock-sliders></div>
-          </div>
+          <div class="explorer-lock-host" data-node-lock-host></div>
         </section>
       </aside>
     </div>
