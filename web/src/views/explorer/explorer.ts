@@ -238,8 +238,10 @@ function flattenStructureNodes(structure: TreeStructureResponse): TreeStructureN
     if (!node) return;
     collected.push(node);
     for (const action of node.actions ?? []) {
+      if (action.child) visit(action.child);
       for (const child of action.children ?? []) visit(child);
     }
+    if (node.child) visit(node.child);
     for (const child of node.children ?? []) visit(child);
   };
   if (structure.root) visit(structure.root);
@@ -252,14 +254,6 @@ function flattenStructureNodes(structure: TreeStructureResponse): TreeStructureN
 function findNodeById(nodes: readonly TreeStructureNode[], nodeId: string): TreeStructureNode | null {
   for (const node of nodes) {
     if (node.node_id === nodeId) return node;
-    for (const action of node.actions ?? []) {
-      for (const child of action.children ?? []) {
-        const found = findNodeById([child], nodeId);
-        if (found) return found;
-      }
-    }
-    const found = findNodeById(node.children ?? [], nodeId);
-    if (found) return found;
   }
   return null;
 }
@@ -305,6 +299,7 @@ export function createExplorerView(options: {
 
   let hasTree = false;
   let initialBoard = '';
+  let rootRound = 1;
   let cards = '';
   let currentNode: SolveNodeResponse | null = null;
   let currentNodeId = ROOT_NODE_ID;
@@ -353,6 +348,15 @@ export function createExplorerView(options: {
     options.onNavigate?.('setup');
   });
 
+  const cardsForRound = (targetRound: number, turn?: string | null, river?: string | null): string => {
+    const needed = Math.max(0, targetRound - rootRound);
+    if (needed === 0) return '';
+    const t = normalizeBoardString(turn ?? '');
+    const r = normalizeBoardString(river ?? '');
+    if (needed === 1) return t;
+    return [t, r].filter(Boolean).join(',');
+  };
+
   const ensureTreePanel = (): GameTreePanelController | null => {
     if (!treeHost) return null;
     if (!treePanel) {
@@ -361,7 +365,13 @@ export function createExplorerView(options: {
         board: initialBoard,
         onSelectNode: (nodeId) => {
           const node = findNodeById(structureNodes, nodeId);
-          const nodeCards = typeof node?.label === 'string' && node.label ? cards : cards;
+          const runout = treePanel?.getRunout();
+          const targetRound = node?.round ?? rootRound;
+          const nodeCards = cardsForRound(
+            targetRound,
+            runout?.turn ?? (preselectedTurn || null),
+            runout?.river ?? (preselectedRiver || null),
+          );
           breadcrumb = [{ nodeId, cards: nodeCards, label: node?.label ?? nodeId }];
           cards = nodeCards;
           void navigate(nodeId, nodeCards, false);
@@ -694,26 +704,12 @@ export function createExplorerView(options: {
 
   const handleRunoutChange = async (turn?: string, river?: string): Promise<void> => {
     if (!hasTree) return;
-    const parts = [...parseCards(initialBoard), ...parseCards(cards)].map((c) => c.code);
-    const next: string[] = [];
-    const seen = new Set<string>();
-    for (const code of parts) {
-      if (!seen.has(code)) {
-        seen.add(code);
-        next.push(code);
-      }
-    }
-    if (turn) {
-      const t = normalizeBoardString(turn);
-      if (t && !next.includes(t)) next.push(t);
-    }
-    if (river) {
-      const r = normalizeBoardString(river);
-      if (r && !next.includes(r)) next.push(r);
-    }
-    const nextCards = next.join(',');
+    const activeRound = currentNode?.round ?? rootRound;
+    const nextCards = cardsForRound(activeRound, turn, river);
     cards = nextCards;
-    await navigate(currentNodeId, nextCards, false);
+    if (activeRound > rootRound || currentNode?.type === 'chance') {
+      await navigate(currentNodeId, nextCards, false);
+    }
   };
 
   const loadStructure = async (): Promise<TreeStructureResponse | null> => {
@@ -750,6 +746,8 @@ export function createExplorerView(options: {
       } else if (!initialBoard && health.board) {
         initialBoard = normalizeBoardString(health.board);
       }
+      rootRound = structure?.round ?? structure?.root?.round ?? health.round ?? (parseCards(initialBoard).length >= 5 ? 3 : parseCards(initialBoard).length === 4 ? 2 : 1);
+      ensureTreePanel()?.setBoard(initialBoard);
       if (emptyState) emptyState.hidden = hasTree;
       if (content) content.hidden = !hasTree;
       if (hasTree) {

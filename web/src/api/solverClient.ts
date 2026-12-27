@@ -216,6 +216,7 @@ export interface TreeStructureAction {
   node_id?: string;
   label?: string;
   is_allin?: boolean;
+  child?: TreeStructureNode;
   children?: TreeStructureNode[];
 }
 
@@ -227,6 +228,7 @@ export interface TreeStructureNode {
   /** 1 = OOP, 0 = IP (mirrors ActionNodeResponse.player). */
   player?: 0 | 1;
   actions?: TreeStructureAction[];
+  child?: TreeStructureNode;
   children?: TreeStructureNode[];
   /** Number of community cards required to resolve this chance node. */
   required_street_cards?: number;

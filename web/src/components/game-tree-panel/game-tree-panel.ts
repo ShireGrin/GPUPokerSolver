@@ -182,12 +182,23 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     return 0;
   };
 
-  const renderNode = (node: TreeStructureNode, depth: number): HTMLElement => {
+  const getActionChildren = (action: TreeStructureAction): TreeStructureNode[] => {
+    if (action.children && action.children.length > 0) return action.children;
+    return action.child ? [action.child] : [];
+  };
+
+  const getNodeChildren = (node: TreeStructureNode): TreeStructureNode[] => {
+    if (node.children && node.children.length > 0) return node.children;
+    return node.child ? [node.child] : [];
+  };
+
+  const renderNode = (node: TreeStructureNode, depth: number, edgeLabel?: string): HTMLElement => {
     const group = document.createElement('div');
     group.className = 'game-tree__group';
 
+    const directChildren = getNodeChildren(node);
     const hasChildren =
-      Boolean(node.actions && node.actions.length) || Boolean(node.children && node.children.length);
+      Boolean(node.actions && node.actions.length) || directChildren.length > 0;
     const isCollapsed = collapsed.has(node.node_id);
     const isChance = node.type === 'chance';
 
@@ -239,7 +250,8 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
 
     const label = document.createElement('span');
     label.className = 'game-tree__label';
-    label.textContent = isChance ? chanceLabel(node) : node.label ?? (depth === 0 ? 'ROOT' : 'Node');
+    const baseLabel = isChance ? chanceLabel(node) : node.label ?? (depth === 0 ? 'ROOT' : (node.type === 'showdown' ? 'Showdown' : node.type === 'terminal' ? 'Fold' : 'Node'));
+    label.textContent = edgeLabel ? `${edgeLabel} \u2192 ${baseLabel}` : baseLabel;
     btn.append(label);
 
     if (typeof node.pot === 'number') {
@@ -275,6 +287,12 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
       childrenWrap.className = 'game-tree__children';
 
       for (const action of node.actions ?? []) {
+        const actionKids = getActionChildren(action);
+        const edge = actionLabel(action);
+        if (actionKids.length === 1) {
+          childrenWrap.append(renderNode(actionKids[0], depth + 1, edge));
+          continue;
+        }
         const childRow = document.createElement('div');
         childRow.className = 'game-tree__row';
         const spacer = document.createElement('span');
@@ -284,10 +302,11 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
         const actionBtn = document.createElement('button');
         actionBtn.type = 'button';
         actionBtn.className = 'game-tree__node';
-        if (action.node_id && activeNodeId === action.node_id) actionBtn.classList.add('is-active');
+        const targetId = action.node_id ?? action.child?.node_id;
+        if (targetId && activeNodeId === targetId) actionBtn.classList.add('is-active');
         const actionLabelEl = document.createElement('span');
         actionLabelEl.className = 'game-tree__label';
-        actionLabelEl.textContent = actionLabel(action);
+        actionLabelEl.textContent = edge;
         actionBtn.append(actionLabelEl);
         if (action.is_allin) {
           const badge = document.createElement('span');
@@ -296,11 +315,11 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
           actionBtn.append(badge);
         }
         actionBtn.addEventListener('click', () => {
-          if (!action.node_id) return;
-          options.onSelectNode?.(action.node_id, 0);
+          if (!targetId) return;
+          options.onSelectNode?.(targetId, 0);
           element.dispatchEvent(
             new CustomEvent<GameTreeSelectDetail>(GAME_TREE_SELECT_EVENT, {
-              detail: { nodeId: action.node_id, requiredStreetCardsCount: 0 },
+              detail: { nodeId: targetId, requiredStreetCardsCount: 0 },
               bubbles: true,
             }),
           );
@@ -308,12 +327,12 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
         childRow.append(actionBtn);
         childrenWrap.append(childRow);
 
-        for (const child of action.children ?? []) {
+        for (const child of actionKids) {
           childrenWrap.append(renderNode(child, depth + 2));
         }
       }
 
-      for (const child of node.children ?? []) {
+      for (const child of directChildren) {
         childrenWrap.append(renderNode(child, depth + 1));
       }
 
@@ -353,14 +372,15 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     }
   };
 
-  const collectExpandableIds = (node: TreeStructureNode, ids: string[]): void => {
+  const collectExpandableIds = (node: TreeStructureNode, ids: string[], minDepth = 0, depth = 0): void => {
+    const directChildren = getNodeChildren(node);
     const hasChildren =
-      Boolean(node.actions && node.actions.length) || Boolean(node.children && node.children.length);
-    if (hasChildren) ids.push(node.node_id);
+      Boolean(node.actions && node.actions.length) || directChildren.length > 0;
+    if (hasChildren && depth >= minDepth) ids.push(node.node_id);
     for (const action of node.actions ?? []) {
-      for (const child of action.children ?? []) collectExpandableIds(child, ids);
+      for (const child of getActionChildren(action)) collectExpandableIds(child, ids, minDepth, depth + 1);
     }
-    for (const child of node.children ?? []) collectExpandableIds(child, ids);
+    for (const child of directChildren) collectExpandableIds(child, ids, minDepth, depth + 1);
   };
 
   expandBtn?.addEventListener('click', () => {
@@ -408,6 +428,12 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     setTree: (nextTree) => {
       tree = nextTree;
       collapsed.clear();
+      // Collapse deep branches (depth >= 2) initially so large Flop trees stay fast & scannable.
+      if (tree?.root) {
+        const deepIds: string[] = [];
+        collectExpandableIds(tree.root, deepIds, 2, 0);
+        for (const id of deepIds) collapsed.add(id);
+      }
       renderTree();
     },
     setBoard: (nextBoard) => {
