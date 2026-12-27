@@ -1,0 +1,630 @@
+/**
+ * Strategy & Lock explorer view (Tab 3).
+ *
+ * Shows a friendly empty state until `health.has_tree === true` and never
+ * calls `/solver/solve/node` before a tree exists. Once a tree is available it
+ * renders a clickable breadcrumb/action/street bar with aggregate range bars,
+ * an inline chance-card strip for Turn/River, a crisp 13x13 Strategy/EV
+ * heatmap (reusing the shared range-matrix component) and a tabbed inspector
+ * for combo detail and node locking.
+ */
+
+import {
+  SolverClient,
+  type ActionNodeResponse,
+  type ChanceNodeResponse,
+  type HealthResponse,
+  type NodeAction,
+  type SolveNodeResponse,
+} from '../../api/solverClient';
+import {
+  cardDisplaySymbolColored,
+  getLiveCards,
+  tryParseBoard,
+  type Card,
+} from '../../lib/cards';
+import { createRangeMatrix, type RangeMatrixController, type RangeMatrixHeatData, type ActionColorKind, type StrategySlice } from '../../components/range-matrix/range-matrix';
+import templateHtml from './explorer.html?raw';
+import './explorer.css';
+
+type ShellView = 'tourneys' | 'setup' | 'strategy';
+
+interface BreadcrumbEntry {
+  nodeId: string;
+  cards: string;
+  label: string;
+}
+
+interface ActionInfo {
+  index: number;
+  action: NodeAction;
+  label: string;
+  childNodeId?: string;
+  aggregateFrequency: number;
+  aggregateFrequencyPct: string;
+  isLocked: boolean;
+}
+
+const RANKS = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'] as const;
+const SUITS = ['s', 'h', 'd', 'c'] as const;
+const ROOT_NODE_ID = 'root';
+
+const ROUND_LABELS: Readonly<Record<number, string>> = { 1: 'Flop', 2: 'Turn', 3: 'River' };
+
+const ACTION_COLORS: Record<ActionColorKind, string> = {
+  fold: '#3b82f6',
+  check: '#10b981',
+  call: '#14b8a6',
+  bet: '#f59e0b',
+  raise: '#fb7185',
+  allin: '#dc2626',
+  other: '#94a3b8',
+};
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function clamp01(value: number): number {
+  return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0;
+}
+
+function formatPot(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+}
+
+function formatPercent(freq: number): string {
+  return `${(clamp01(freq) * 100).toFixed(1)}%`;
+}
+
+function playerLabel(player: 0 | 1): string {
+  return player === 0 ? 'OOP' : 'IP';
+}
+
+function actionKind(action: NodeAction): ActionColorKind {
+  const s = action.action.toLowerCase();
+  if (s.includes('fold')) return 'fold';
+  if (s.includes('check')) return 'check';
+  if (s.includes('call')) return 'call';
+  if (s.includes('allin') || s.includes('all-in') || s.includes('all_in')) return 'allin';
+  if (s.includes('bet')) return 'bet';
+  if (s.includes('raise')) return 'raise';
+  return 'other';
+}
+
+function actionLabel(action: NodeAction): string {
+  const kind = actionKind(action);
+  switch (kind) {
+    case 'fold': return 'Fold';
+    case 'check': return 'Check';
+    case 'call': return 'Call';
+    case 'allin': return 'All-in';
+    case 'bet': return `Bet ${formatPot(action.amount)}`;
+    case 'raise': return `Raise ${formatPot(action.amount)}`;
+    default: return action.action;
+  }
+}
+
+function parseCards(value: string): Card[] {
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  const parsed = tryParseBoard(trimmed);
+  return parsed ?? [];
+}
+
+function appendCard(cards: string, code: string): string {
+  const existing = parseCards(cards).map((c) => c.code);
+  if (!existing.includes(code)) existing.push(code);
+  return existing.join(',');
+}
+
+function breadcrumbLabel(node: SolveNodeResponse): string {
+  if (node.type === 'action') return `${playerLabel(node.player)} · Pot ${formatPot(node.pot)}`;
+  if (node.type === 'chance') return `Chance · Pot ${formatPot(node.pot)}`;
+  return `${node.type} · Pot ${formatPot(node.pot)}`;
+}
+
+function computeAggregateFrequency(strategy: number[][][] | undefined, actionIndex: number): number {
+  if (!strategy || strategy.length === 0) return 0;
+  let total = 0;
+  let samples = 0;
+  for (const handClass of strategy) {
+    if (!handClass) continue;
+    for (const combo of handClass) {
+      if (!combo) continue;
+      const v = combo[actionIndex];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        total += v;
+        samples += 1;
+      }
+    }
+  }
+  return samples === 0 ? 0 : clamp01(total / samples);
+}
+
+export function createExplorerView(options: {
+  mount?: HTMLElement;
+  client?: SolverClient;
+  onNavigate?: (view: ShellView) => void;
+} = {}): HTMLElement {
+  const template = document.createElement('template');
+  template.innerHTML = templateHtml.trim();
+  const element = template.content.firstElementChild as HTMLElement | null;
+  if (!element) throw new Error('Explorer view template is empty');
+
+  const client = options.client ?? new SolverClient();
+
+  const emptyState = element.querySelector<HTMLElement>('[data-empty-state]');
+  const loadingState = element.querySelector<HTMLElement>('[data-loading-state]');
+  const content = element.querySelector<HTMLElement>('[data-explorer-content]');
+  const breadcrumbEl = element.querySelector<HTMLElement>('[data-breadcrumb]');
+  const streetBar = element.querySelector<HTMLElement>('[data-street-bar]');
+  const aggregateEl = element.querySelector<HTMLElement>('[data-aggregate-actions]');
+  const chanceStrip = element.querySelector<HTMLElement>('[data-chance-strip]');
+  const chanceHint = element.querySelector<HTMLElement>('[data-chance-hint]');
+  const chanceGrid = element.querySelector<HTMLElement>('[data-chance-grid]');
+  const heatmapHost = element.querySelector<HTMLElement>('[data-heatmap-host]');
+  const heatmapStatus = element.querySelector<HTMLElement>('[data-heatmap-status]');
+  const comboDetailEl = element.querySelector<HTMLElement>('[data-combo-detail]');
+  const lockSummary = element.querySelector<HTMLElement>('[data-lock-summary]');
+  const lockSliders = element.querySelector<HTMLElement>('[data-lock-sliders]');
+  const lockStatus = element.querySelector<HTMLElement>('[data-lock-status]');
+  const lockApplyBtn = element.querySelector<HTMLButtonElement>('[data-lock-apply]');
+  const lockClearBtn = element.querySelector<HTMLButtonElement>('[data-lock-clear]');
+  const lockResolveBtn = element.querySelector<HTMLButtonElement>('[data-lock-resolve]');
+  const errorBanner = element.querySelector<HTMLElement>('[data-error-banner]');
+  const tabButtons = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-tab]'));
+  const tabPanels = Array.from(element.querySelectorAll<HTMLElement>('[data-tabpanel]'));
+
+  let matrix: RangeMatrixController | null = null;
+  let hasTree = false;
+  let cards = '';
+  let currentNode: SolveNodeResponse | null = null;
+  let breadcrumb: BreadcrumbEntry[] = [];
+  let selectedHandClass: string | null = null;
+  let loading = false;
+  let requestToken = 0;
+  let disposed = false;
+  let pendingChance: { nodeId: string; cards: string; childNodeId?: string } | null = null;
+
+  const setError = (message: string | null): void => {
+    if (!errorBanner) return;
+    errorBanner.hidden = !message;
+    errorBanner.textContent = message ?? '';
+  };
+
+  const showLoading = (show: boolean): void => {
+    loading = show;
+    if (loadingState) loadingState.hidden = !show;
+  };
+
+  const activateTab = (tab: string): void => {
+    for (const btn of tabButtons) {
+      const active = btn.dataset.tab === tab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    for (const panel of tabPanels) {
+      panel.hidden = panel.dataset.tabpanel !== tab;
+    }
+  };
+
+  for (const btn of tabButtons) {
+    btn.addEventListener('click', () => activateTab(btn.dataset.tab ?? 'detail'));
+  }
+
+  element.querySelector<HTMLButtonElement>('[data-go-tourneys]')?.addEventListener('click', () => {
+    options.onNavigate?.('tourneys');
+  });
+  element.querySelector<HTMLButtonElement>('[data-go-setup]')?.addEventListener('click', () => {
+    options.onNavigate?.('setup');
+  });
+
+  const buildHeatData = (node: ActionNodeResponse): RangeMatrixHeatData => {
+    const data: Record<string, { strategy: StrategySlice[]; ev?: number }> = {};
+    const combos = node.combos ?? [];
+    const strategy = node.strategy;
+    const evs = node.evs;
+    if (!strategy || combos.length === 0) return data;
+
+    for (let comboIdx = 0; comboIdx < combos.length; comboIdx += 1) {
+      const combo = combos[comboIdx];
+      if (!combo) continue;
+      // Normalize combo to hand class code: pair -> 'AA', suited -> 'AKs', offsuit -> 'AKo'.
+      const normalized = normalizeComboToHandClass(combo);
+      if (!normalized) continue;
+      const entry = data[normalized] ?? { strategy: [] };
+      const slices: StrategySlice[] = entry.strategy.slice();
+      for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
+        const action = node.actions[aIdx];
+        const kind = actionKind(action);
+        const freq = strategy[aIdx]?.[comboIdx] ?? strategy[comboIdx]?.[aIdx] ?? 0;
+        const existing = slices.find((s) => s.label === actionLabel(action));
+        if (existing) {
+          (existing as { frequency: number }).frequency += clamp01(Number(freq));
+        } else {
+          slices.push({ label: actionLabel(action), color: ACTION_COLORS[kind], frequency: clamp01(Number(freq)) });
+        }
+      }
+      // Average EV across actions if provided.
+      let evSum = 0;
+      let evCount = 0;
+      if (evs) {
+        for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
+          const val = evs[aIdx]?.[comboIdx] ?? evs[comboIdx]?.[aIdx];
+          if (typeof val === 'number' && Number.isFinite(val)) {
+            evSum += val;
+            evCount += 1;
+          }
+        }
+      }
+      if (evCount > 0) entry.ev = evSum / evCount;
+      data[normalized] = entry;
+    }
+    return data;
+  };
+
+  const renderAggregateBars = (node: ActionNodeResponse): void => {
+    if (!aggregateEl) return;
+    const infos: ActionInfo[] = node.actions.map((action, index) => {
+      const freq = computeAggregateFrequency(node.strategy, index);
+      return {
+        index,
+        action,
+        label: actionLabel(action),
+        childNodeId: action.child_node_id,
+        aggregateFrequency: freq,
+        aggregateFrequencyPct: formatPercent(freq),
+        isLocked: Boolean(action.is_locked),
+      };
+    });
+    aggregateEl.replaceChildren();
+    for (const info of infos) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'explorer-action';
+      btn.disabled = !info.childNodeId || loading;
+      const kind = actionKind(info.action);
+      btn.innerHTML = `
+        <span class="explorer-action__name">${escapeHtml(info.label)}${info.isLocked ? ' <span class="explorer-action__lock">Locked</span>' : ''}</span>
+        <span class="explorer-action__pct">${escapeHtml(info.aggregateFrequencyPct)}</span>
+        <span class="explorer-action__bar" aria-hidden="true"><span class="explorer-action__fill" style="width:${(info.aggregateFrequency * 100).toFixed(1)}%;background:${ACTION_COLORS[kind]}"></span></span>
+        <span class="explorer-action__chips">${info.action.amount > 0 ? `${formatPot(info.action.amount)} chips` : ''}</span>
+      `;
+      btn.addEventListener('click', () => {
+        if (info.childNodeId) void navigate(info.childNodeId, cards, true);
+      });
+      aggregateEl.append(btn);
+    }
+  };
+
+  const renderBreadcrumb = (): void => {
+    if (!breadcrumbEl) return;
+    breadcrumbEl.replaceChildren();
+    const entries = breadcrumb.length > 0 ? breadcrumb : [{ nodeId: ROOT_NODE_ID, cards, label: 'Root' }];
+    entries.forEach((entry, index) => {
+      const li = document.createElement('li');
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'explorer-crumb';
+      btn.textContent = entry.label;
+      if (index === entries.length - 1) {
+        btn.setAttribute('aria-current', 'page');
+        btn.disabled = true;
+      } else {
+        btn.addEventListener('click', () => {
+          breadcrumb = breadcrumb.slice(0, index);
+          cards = entry.cards;
+          void navigate(entry.nodeId, entry.cards, true);
+        });
+      }
+      li.append(btn);
+      breadcrumbEl.append(li);
+    });
+  };
+
+  const renderStreetBar = (node: SolveNodeResponse): void => {
+    if (!streetBar) return;
+    streetBar.replaceChildren();
+    const rounds = [1, 2, 3];
+    for (const round of rounds) {
+      const pill = document.createElement('span');
+      pill.className = 'explorer-street__pill';
+      pill.textContent = ROUND_LABELS[round] ?? `Round ${round}`;
+      if (node.round === round) pill.classList.add('is-active');
+      streetBar.append(pill);
+    }
+    const potPill = document.createElement('span');
+    potPill.className = 'explorer-street__pot';
+    potPill.textContent = `Pot ${formatPot(node.pot)}`;
+    streetBar.append(potPill);
+  };
+
+  const renderChanceStrip = (node: ChanceNodeResponse): void => {
+    if (!chanceStrip || !chanceGrid) return;
+    chanceStrip.hidden = false;
+    const deadCards = parseCards(cards).map((c) => c.code);
+    const live = new Map(getLiveCards(deadCards).map((c) => [c.code, c]));
+    if (chanceHint) {
+      chanceHint.textContent = `${ROUND_LABELS[node.round + 1] ?? 'Next street'} card · dead cards disabled`;
+    }
+    chanceGrid.replaceChildren();
+    for (const rank of RANKS) {
+      for (const suit of SUITS) {
+        const code = `${rank}${suit}`;
+        const card = live.get(code);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'explorer-chance__card';
+        if (!card) {
+          btn.classList.add('is-dead');
+          btn.disabled = true;
+          btn.textContent = `${rank}${suit.toUpperCase()}`;
+          btn.setAttribute('aria-label', `${rank}${suit} dead card`);
+        } else {
+          const colored = cardDisplaySymbolColored(code);
+          if (colored.isRed) btn.classList.add('is-red');
+          btn.textContent = colored.text;
+          btn.setAttribute('aria-label', `Add ${colored.text}`);
+          btn.disabled = loading;
+          btn.addEventListener('click', () => {
+            const choice = pendingChance;
+            if (!choice) return;
+            const nextCards = appendCard(cards, card.code);
+            cards = nextCards;
+            const target = choice.childNodeId ?? choice.nodeId;
+            void navigate(target, nextCards, true);
+          });
+        }
+        chanceGrid.append(btn);
+      }
+    }
+  };
+
+  const renderComboDetail = (node: ActionNodeResponse | null, handClass: string | null): void => {
+    if (!comboDetailEl) return;
+    if (!node || !handClass) {
+      comboDetailEl.innerHTML = '<p class="explorer-placeholder">Select a hand class on the heatmap to inspect combo strategy.</p>';
+      return;
+    }
+    const combos = node.combos ?? [];
+    const strategy = node.strategy;
+    const evs = node.evs;
+    const matching: { combo: string; slices: { label: string; freq: number; color: string }[]; ev: number | null }[] = [];
+    for (let comboIdx = 0; comboIdx < combos.length; comboIdx += 1) {
+      const combo = combos[comboIdx];
+      if (!combo || normalizeComboToHandClass(combo) !== handClass) continue;
+      const slices: { label: string; freq: number; color: string }[] = [];
+      for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
+        const action = node.actions[aIdx];
+        const freq = clamp01(Number(strategy?.[aIdx]?.[comboIdx] ?? strategy?.[comboIdx]?.[aIdx] ?? 0));
+        slices.push({ label: actionLabel(action), freq, color: ACTION_COLORS[actionKind(action)] });
+      }
+      let ev: number | null = null;
+      if (evs) {
+        let sum = 0; let count = 0;
+        for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
+          const v = evs[aIdx]?.[comboIdx] ?? evs[comboIdx]?.[aIdx];
+          if (typeof v === 'number' && Number.isFinite(v)) { sum += v; count += 1; }
+        }
+        if (count > 0) ev = sum / count;
+      }
+      matching.push({ combo, slices, ev });
+    }
+    if (matching.length === 0) {
+      comboDetailEl.innerHTML = `<p class="explorer-placeholder">No combos available for ${escapeHtml(handClass)} at this node.</p>`;
+      return;
+    }
+    comboDetailEl.innerHTML = matching.map((item) => {
+      const bar = item.slices.map((s) => `<span class="explorer-detail__seg" style="width:${(s.freq * 100).toFixed(1)}%;background:${s.color}" title="${escapeHtml(s.label)} ${(s.freq * 100).toFixed(0)}%"></span>`).join('');
+      const legend = item.slices.map((s) => `<span class="explorer-detail__legend-item"><span class="explorer-detail__swatch" style="background:${s.color}"></span>${escapeHtml(s.label)} ${(s.freq * 100).toFixed(0)}%</span>`).join('');
+      return `
+        <div class="explorer-detail__combo">
+          <div class="explorer-detail__head"><strong>${escapeHtml(item.combo)}</strong>${item.ev !== null ? `<span class="explorer-detail__ev">EV ${item.ev.toFixed(2)}</span>` : ''}</div>
+          <div class="explorer-detail__bar" aria-hidden="true">${bar}</div>
+          <div class="explorer-detail__legend">${legend}</div>
+        </div>
+      `;
+    }).join('');
+  };
+
+  const renderLockPanel = (node: ActionNodeResponse | null, handClass: string | null): void => {
+    if (lockSummary) {
+      lockSummary.textContent = handClass ? `Selected: ${handClass}` : 'No hand class selected.';
+    }
+    if (lockApplyBtn) lockApplyBtn.disabled = !node || !handClass;
+    if (!lockSliders) return;
+    lockSliders.replaceChildren();
+    if (!node || !handClass) return;
+    for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
+      const action = node.actions[aIdx];
+      const row = document.createElement('label');
+      row.className = 'explorer-lock__row';
+      row.innerHTML = `<span>${escapeHtml(actionLabel(action))}</span><input type="range" min="0" max="100" value="0" data-lock-slider="${aIdx}" /><span class="explorer-lock__value" data-lock-value="${aIdx}">0%</span>`;
+      const input = row.querySelector<HTMLInputElement>('input');
+      const val = row.querySelector<HTMLElement>('[data-lock-value]');
+      input?.addEventListener('input', () => {
+        if (val) val.textContent = `${input.value}%`;
+      });
+      lockSliders.append(row);
+    }
+  };
+
+  const renderHeatmap = (node: ActionNodeResponse | null): void => {
+    if (!heatmapHost) return;
+    if (!matrix) {
+      matrix = createRangeMatrix({
+        mount: heatmapHost,
+        mode: 'strategy',
+        onSelect: (detail) => {
+          selectedHandClass = detail.handClass;
+          renderComboDetail(currentNode?.type === 'action' ? currentNode : null, selectedHandClass);
+          renderLockPanel(currentNode?.type === 'action' ? currentNode : null, selectedHandClass);
+        },
+      });
+    }
+    if (node) {
+      matrix.setHeatData(buildHeatData(node));
+      if (heatmapStatus) heatmapStatus.textContent = `${node.actions.length} actions · ${(node.combos ?? []).length} combos`;
+    } else {
+      matrix.setHeatData(null);
+      if (heatmapStatus) heatmapStatus.textContent = 'No action node';
+    }
+  };
+
+  const renderNode = (node: SolveNodeResponse): void => {
+    currentNode = node;
+    pendingChance = null;
+    if (chanceStrip) chanceStrip.hidden = true;
+    renderStreetBar(node);
+    renderBreadcrumb();
+
+    if (node.type === 'action') {
+      renderAggregateBars(node);
+      renderHeatmap(node);
+      renderComboDetail(node, selectedHandClass);
+      renderLockPanel(node, selectedHandClass);
+    } else if (node.type === 'chance') {
+      if (aggregateEl) aggregateEl.replaceChildren();
+      pendingChance = { nodeId: node.node_id, cards, childNodeId: node.child_node_id };
+      renderChanceStrip(node);
+      renderHeatmap(null);
+      renderComboDetail(null, selectedHandClass);
+      renderLockPanel(null, selectedHandClass);
+    } else {
+      if (aggregateEl) aggregateEl.replaceChildren();
+      renderHeatmap(null);
+      renderComboDetail(null, selectedHandClass);
+      renderLockPanel(null, selectedHandClass);
+    }
+  };
+
+  const navigate = async (nodeId: string, nextCards: string, pushBreadcrumb: boolean): Promise<void> => {
+    if (!hasTree) return;
+    const token = ++requestToken;
+    showLoading(true);
+    setError(null);
+    try {
+      const node = await client.getSolveNode(nodeId, nextCards || undefined);
+      if (disposed || token !== requestToken) return;
+      cards = nextCards;
+      if (pushBreadcrumb) {
+        breadcrumb.push({ nodeId, cards: nextCards, label: breadcrumbLabel(node) });
+      } else {
+        breadcrumb = [{ nodeId, cards: nextCards, label: breadcrumbLabel(node) }];
+      }
+      renderNode(node);
+    } catch (error) {
+      if (disposed || token !== requestToken) return;
+      setError(error instanceof Error ? `Unable to load node: ${error.message}` : 'Unable to load node.');
+    } finally {
+      if (!disposed && token === requestToken) showLoading(false);
+    }
+  };
+
+  const loadHealthAndTree = async (): Promise<void> => {
+    showLoading(true);
+    setError(null);
+    try {
+      const health: HealthResponse = await client.getHealth();
+      if (disposed) return;
+      hasTree = Boolean(health.has_tree);
+      if (emptyState) emptyState.hidden = hasTree;
+      if (content) content.hidden = !hasTree;
+      if (hasTree) {
+        await navigate(ROOT_NODE_ID, cards, false);
+      }
+    } catch (error) {
+      if (disposed) return;
+      hasTree = false;
+      if (emptyState) emptyState.hidden = false;
+      if (content) content.hidden = true;
+      setError(error instanceof Error ? `Unable to reach solver: ${error.message}` : 'Unable to reach solver.');
+    } finally {
+      if (!disposed) showLoading(false);
+    }
+  };
+
+  const applyLock = async (): Promise<void> => {
+    if (!currentNode || currentNode.type !== 'action' || !selectedHandClass) return;
+    const node = currentNode;
+    const combos = node.combos ?? [];
+    const sliderValues = Array.from(lockSliders?.querySelectorAll<HTMLInputElement>('[data-lock-slider]') ?? [])
+      .map((el) => Number(el.value) / 100);
+    const total = sliderValues.reduce((sum, v) => sum + (Number.isFinite(v) ? v : 0), 0);
+    const normalized = total > 0 ? sliderValues.map((v) => v / total) : sliderValues.map(() => 0);
+    const actionCount = node.actions.length;
+    const strategy: number[] = [];
+    const mask: boolean[] = [];
+    for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
+      for (let comboIdx = 0; comboIdx < combos.length; comboIdx += 1) {
+        const combo = combos[comboIdx];
+        const matches = combo && normalizeComboToHandClass(combo) === selectedHandClass;
+        strategy.push(matches ? normalized[aIdx] ?? 0 : 0);
+        mask.push(Boolean(matches));
+      }
+    }
+    try {
+      const res = await client.lockNode({ node_id: node.node_id, strategy, mask });
+      if (lockStatus) lockStatus.textContent = `Locks applied (${res.active_locks} active).`;
+    } catch (error) {
+      if (lockStatus) lockStatus.textContent = error instanceof Error ? `Lock failed: ${error.message}` : 'Lock failed.';
+    }
+  };
+
+  const clearLocks = async (): Promise<void> => {
+    try {
+      const res = await client.clearLocks();
+      if (lockStatus) lockStatus.textContent = `All locks cleared (${res.active_locks} active).`;
+    } catch (error) {
+      if (lockStatus) lockStatus.textContent = error instanceof Error ? `Clear failed: ${error.message}` : 'Clear failed.';
+    }
+  };
+
+  const reSolve = async (): Promise<void> => {
+    try {
+      await client.startSolve({ engine: 'gpu_hip', precision: 'fp32', gpu_mode: 'auto', iterations: 500, accuracy: 0.5 });
+      if (lockStatus) lockStatus.textContent = 'Re-solve started.';
+    } catch (error) {
+      if (lockStatus) lockStatus.textContent = error instanceof Error ? `Re-solve failed: ${error.message}` : 'Re-solve failed.';
+    }
+  };
+
+  lockApplyBtn?.addEventListener('click', () => { void applyLock(); });
+  lockClearBtn?.addEventListener('click', () => { void clearLocks(); });
+  lockResolveBtn?.addEventListener('click', () => { void reSolve(); });
+
+  if (options.mount) options.mount.append(element);
+
+  void loadHealthAndTree();
+
+  return element;
+}
+
+function normalizeComboToHandClass(combo: string): string | null {
+  const trimmed = combo.trim();
+  if (trimmed.length < 2) return null;
+  const rank1 = trimmed[0]?.toUpperCase() ?? '';
+  const rank2 = trimmed[1]?.toUpperCase() ?? '';
+  const suit1 = trimmed[2]?.toLowerCase() ?? '';
+  const suit2 = trimmed[3]?.toLowerCase() ?? '';
+  if (!rank1 || !rank2) return null;
+  const hi = rankOrder(rank1) <= rankOrder(rank2) ? rank1 : rank2;
+  const lo = hi === rank1 ? rank2 : rank1;
+  if (hi === lo) return `${hi}${lo}`;
+  if (!suit1 || !suit2) return `${hi}${lo}o`;
+  return `${hi}${lo}${suit1 === suit2 ? 's' : 'o'}`;
+}
+
+function rankOrder(rank: string): number {
+  const order = 'AKQJT98765432';
+  const idx = order.indexOf(rank.toUpperCase());
+  return idx < 0 ? 99 : idx;
+}
