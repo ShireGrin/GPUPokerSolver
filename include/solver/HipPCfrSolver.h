@@ -71,7 +71,9 @@ class HipPCfrSolver : public PCfrSolver {
         // Fast O(abstract_tree_nodes) estimate directly from a built GameTree,
         // before any solver exists. Mirrors printExpectedVramUsage()'s buffer
         // accounting and, when active_device_count > 1, partitions BFS levels
-        // exactly like selectActiveDevices()/computeLevelPartition().
+        // with the SAME free-VRAM-aware byte-exact helper that
+        // computeLevelPartition() uses. `device_free_bytes` (optional) supplies
+        // live free VRAM per active device; empty falls back to equal caps.
         static GpuVramEstimate estimateGpuVramForTree(
             const std::shared_ptr<GameTree>& tree,
             int range0_size,
@@ -79,7 +81,28 @@ class HipPCfrSolver : public PCfrSolver {
             int deck_size,
             int initial_board_size,
             const GpuPrecisionConfig& precision,
-            int active_device_count);
+            int active_device_count,
+            const std::vector<size_t>& device_free_bytes = {});
+
+        // Shared free-VRAM-aware byte-exact contiguous level partition.
+        // Returns per-device [level_begin, level_end) splits and, when
+        // `out_slice_bytes` is non-null, the exact slice bytes per device.
+        struct LevelPartitionInput {
+            std::vector<uint64_t> states;     // per-level node count
+            std::vector<uint64_t> trainable;  // per-level trainable slots
+            std::vector<uint64_t> leaves;     // per-level leaf nodes
+            std::vector<uint64_t> showdowns;  // per-level showdowns
+            size_t total_node_data_size = 0;
+            GpuPrecisionConfig precision = GpuPrecisionConfig::fromFp16Toggle(true);
+            size_t showdown_comb_count = 0;
+            int active_device_count = 1;
+            std::vector<size_t> device_free_bytes; // optional live free bytes
+        };
+        static void computeFreeVramAwareLevelPartition(
+            const LevelPartitionInput& in,
+            std::vector<int>& out_level_begin,
+            std::vector<int>& out_level_end,
+            std::vector<size_t>* out_slice_bytes = nullptr);
 
     private:
         void buildGpuStates();

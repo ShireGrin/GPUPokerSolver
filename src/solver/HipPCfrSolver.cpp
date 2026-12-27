@@ -541,46 +541,250 @@ void HipPCfrSolver::selectActiveDevices() {
     refreshGpuTelemetrySnapshot(false);
 }
 
-void HipPCfrSolver::computeLevelPartition() {
-    // Estimate per-level memory demand (states + trainable) to balance slices.
-    // Reach/utility/leaf buffers scale with local_max_level_size, which is
-    // derived per device below; here we weight by state count for balancing.
+namespace {
+// Exact bytes of one contiguous level slice [lb, le) owned by device `d`.
+// Mirrors printExpectedVramUsage() / allocateDeviceMemory() accounting.
+static size_t exactSliceBytes(
+    const std::vector<uint64_t>& states,
+    const std::vector<uint64_t>& trainable,
+    const std::vector<uint64_t>& leaves,
+    const std::vector<uint64_t>& showdowns,
+    int lb, int le, int d, int num_levels,
+    size_t total_node_data_size,
+    const GpuPrecisionConfig& precision,
+    size_t showdown_comb_count)
+{
+    bool is_last = (le >= num_levels);
+    int halo_level = is_last ? -1 : le;
+
+    uint64_t owned_states = 0;
+    uint64_t local_max_level_size = 0;
+    uint64_t local_trainable = 0;
+    uint64_t local_leaves = 0;
+    uint64_t local_showdowns = 0;
+    for (int lv = lb; lv < le; ++lv) {
+        owned_states += states[lv];
+        if (states[lv] > local_max_level_size) local_max_level_size = states[lv];
+        local_trainable += trainable[lv];
+        local_leaves += leaves[lv];
+        local_showdowns += showdowns[lv];
+    }
+    uint64_t halo_states = 0;
+    if (halo_level >= 0 && halo_level < num_levels) {
+        halo_states = states[halo_level];
+        if (halo_states > local_max_level_size) local_max_level_size = halo_states;
+    }
+    uint64_t local_state_count = owned_states + halo_states;
+
+    size_t local_train_bytes = gpuBufferBytes(precision.trainable_regrets, (size_t)std::max((uint64_t)1, local_trainable));
+    size_t local_cum_bytes = gpuBufferBytes(precision.trainable_cum, (size_t)std::max((uint64_t)1, local_trainable));
+    size_t local_locked_bytes = (size_t)((local_trainable + 7) / 8);
+    if (local_locked_bytes == 0) local_locked_bytes = 1;
+    size_t reach_bytes = gpuBufferBytes(precision.reach, (size_t)std::max((uint64_t)1, local_max_level_size) * total_node_data_size);
+    size_t util_bytes = gpuBufferBytes(precision.utilities, (size_t)std::max((uint64_t)1, local_max_level_size) * total_node_data_size);
+    size_t leaf_bytes = gpuBufferBytes(precision.leaf_utilities, (size_t)std::max((uint64_t)1, local_leaves) * total_node_data_size);
+
+    return (size_t)std::max((uint64_t)1, local_state_count) * sizeof(GpuState)
+        + local_train_bytes + local_cum_bytes + local_locked_bytes
+        + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+        + (d == 0 ? gpuBufferBytes(precision.reach, total_node_data_size) : 0)
+        + (size_t)local_showdowns * sizeof(ShowdownPrecalc)
+        + showdown_comb_count * sizeof(GpuShowdownComb)
+        + total_node_data_size * sizeof(GpuRangeCard)
+        + total_node_data_size * sizeof(int)
+        + 2 * (size_t)num_levels * sizeof(int)
+        + 2 * sizeof(float);
+}
+} // namespace
+
+void HipPCfrSolver::computeFreeVramAwareLevelPartition(
+    const LevelPartitionInput& in,
+    std::vector<int>& out_level_begin,
+    std::vector<int>& out_level_end,
+    std::vector<size_t>* out_slice_bytes)
+{
+    const int num_levels = (int)in.states.size();
+    const int N = std::max(1, in.active_device_count);
+    out_level_begin.assign(N, 0);
+    out_level_end.assign(N, 0);
+    if (out_slice_bytes) out_slice_bytes->assign(N, 0);
+    if (num_levels <= 0) return;
+
+    if (N == 1 || num_levels < N) {
+        out_level_begin[0] = 0;
+        out_level_end[0] = num_levels;
+        for (int d = 1; d < N; ++d) { out_level_begin[d] = num_levels; out_level_end[d] = num_levels; }
+        if (out_slice_bytes) {
+            (*out_slice_bytes)[0] = exactSliceBytes(in.states, in.trainable, in.leaves, in.showdowns,
+                0, num_levels, 0, num_levels, in.total_node_data_size, in.precision, in.showdown_comb_count);
+        }
+        return;
+    }
+
+    std::vector<long double> cap(N, 1.0L);
+    bool have_caps = (in.device_free_bytes.size() == (size_t)N);
+    if (have_caps) {
+        for (int d = 0; d < N; ++d) {
+            if (in.device_free_bytes[d] == 0) { have_caps = false; break; }
+        }
+    }
+    if (have_caps) {
+        for (int d = 0; d < N; ++d) cap[d] = (long double)in.device_free_bytes[d] * 0.95L;
+    }
+
+    if (N == 2) {
+        long double best_score = -1.0L;
+        size_t best_combined = 0;
+        int best_k = 1;
+        for (int k = 1; k < num_levels; ++k) {
+            size_t b0 = exactSliceBytes(in.states, in.trainable, in.leaves, in.showdowns,
+                0, k, 0, num_levels, in.total_node_data_size, in.precision, in.showdown_comb_count);
+            size_t b1 = exactSliceBytes(in.states, in.trainable, in.leaves, in.showdowns,
+                k, num_levels, 1, num_levels, in.total_node_data_size, in.precision, in.showdown_comb_count);
+            long double score = std::max((long double)b0 / cap[0], (long double)b1 / cap[1]);
+            size_t combined = b0 + b1;
+            bool better = (best_score < 0.0L)
+                || (score < best_score - 1e-12L)
+                || (std::fabs(score - best_score) <= 1e-12L && combined < best_combined);
+            if (better) { best_score = score; best_combined = combined; best_k = k; }
+        }
+        out_level_begin[0] = 0; out_level_end[0] = best_k;
+        out_level_begin[1] = best_k; out_level_end[1] = num_levels;
+        if (out_slice_bytes) {
+            (*out_slice_bytes)[0] = exactSliceBytes(in.states, in.trainable, in.leaves, in.showdowns,
+                0, best_k, 0, num_levels, in.total_node_data_size, in.precision, in.showdown_comb_count);
+            (*out_slice_bytes)[1] = exactSliceBytes(in.states, in.trainable, in.leaves, in.showdowns,
+                best_k, num_levels, 1, num_levels, in.total_node_data_size, in.precision, in.showdown_comb_count);
+        }
+        return;
+    }
+
     std::vector<long double> level_weight(num_levels, 0.0L);
     long double total_weight = 0.0L;
     for (int L = 0; L < num_levels; ++L) {
-        int level_start = h_levels[L].first;
-        int level_size = h_levels[L].second;
-        long double w = (long double)level_size;
-        for (int i = level_start; i < level_start + level_size; ++i) {
-            if (unpack_node_type(h_states[i].packed) == (int)GameTreeNode::ACTION) {
-                w += (long double)h_states[i].range_size * unpack_action_count(h_states[i].packed);
-            }
-        }
+        long double w = (long double)in.states[L] * (long double)sizeof(GpuState)
+            + (long double)in.trainable[L] * (long double)(gpuBytesPerElement(in.precision.trainable_regrets)
+                + gpuBytesPerElement(in.precision.trainable_cum))
+            + (long double)in.leaves[L] * (long double)in.total_node_data_size
+                * (long double)gpuBytesPerElement(in.precision.leaf_utilities);
         level_weight[L] = w;
         total_weight += w;
     }
 
-    int N = active_device_count;
-    long double target = total_weight / (long double)N;
+    long double cap_sum = 0.0L;
+    for (int d = 0; d < N; ++d) cap_sum += cap[d];
+    if (cap_sum <= 0.0L) cap_sum = (long double)N;
+
     int L = 0;
+    long double consumed_weight = 0.0L;
+    long double consumed_share = 0.0L;
     for (int d = 0; d < N; ++d) {
-        DeviceBuffers& dev = device_buffers[d];
-        dev.level_begin = L;
+        out_level_begin[d] = L;
         int remaining_levels = num_levels - L;
         int remaining_devices = N - d;
         int max_take = remaining_levels - (remaining_devices - 1);
-        long double acc = 0.0L;
+        if (max_take <= 0) { out_level_end[d] = L; continue; }
+
+        long double share_d = (d == N - 1) ? (1.0L - consumed_share) : (cap[d] / cap_sum);
+        long double target_weight = (total_weight > 0.0L) ? (consumed_weight + share_d * total_weight) : 0.0L;
+
         int take = 0;
+        long double acc = consumed_weight;
         while (take < max_take) {
-            if (take > 0 && acc + level_weight[L] * 0.5L >= target) break;
+            if (take > 0 && total_weight > 0.0L) {
+                long double next = acc + level_weight[L];
+                if (std::fabs(next - target_weight) > std::fabs(acc - target_weight)) break;
+            }
             acc += level_weight[L];
             ++L;
             ++take;
         }
         if (take == 0) { acc += level_weight[L]; ++L; take = 1; }
-        dev.level_end = L;
+        consumed_weight = acc;
+        consumed_share += share_d;
+        out_level_end[d] = L;
+    }
+    out_level_end[N - 1] = num_levels;
+
+    if (out_slice_bytes) {
+        for (int d = 0; d < N; ++d) {
+            (*out_slice_bytes)[d] = exactSliceBytes(in.states, in.trainable, in.leaves, in.showdowns,
+                out_level_begin[d], out_level_end[d], d, num_levels,
+                in.total_node_data_size, in.precision, in.showdown_comb_count);
+        }
+    }
+}
+
+void HipPCfrSolver::computeLevelPartition() {
+    int N = active_device_count;
+    if (N <= 0) return;
+
+    const int total_node_data_size = (int)(ranges[0].size() + ranges[1].size());
+
+    LevelPartitionInput in;
+    in.states.assign(num_levels, 0);
+    in.trainable.assign(num_levels, 0);
+    in.leaves.assign(num_levels, 0);
+    in.showdowns.assign(num_levels, 0);
+    for (int L = 0; L < num_levels; ++L) {
+        int level_start = h_levels[L].first;
+        int level_size = h_levels[L].second;
+        in.states[L] = (uint64_t)level_size;
+        uint64_t trainable = 0;
+        uint64_t leaves = 0;
+        for (int i = level_start; i < level_start + level_size; ++i) {
+            int nt = unpack_node_type(h_states[i].packed);
+            if (nt == (int)GameTreeNode::ACTION) {
+                trainable += (uint64_t)unpack_action_count(h_states[i].packed) * (uint64_t)h_states[i].range_size;
+            } else if (nt == (int)GameTreeNode::SHOWDOWN || nt == (int)GameTreeNode::TERMINAL) {
+                leaves += 1;
+            }
+        }
+        in.trainable[L] = trainable;
+        in.leaves[L] = leaves;
+        if (L < (int)h_sd_levels.size()) in.showdowns[L] = (uint64_t)h_sd_levels[L].second;
+    }
+    in.total_node_data_size = (size_t)total_node_data_size;
+    in.precision = precision_;
+    in.showdown_comb_count = h_showdown_combs.size();
+    in.active_device_count = N;
+
+    std::vector<size_t> free_bytes(N, 0);
+    bool all_ok = true;
+    for (int d = 0; d < N; ++d) {
+        size_t fb = 0, tb = 0;
+        int dev_id = (d < (int)device_buffers.size()) ? device_buffers[d].device_id : d;
+        if (hip_get_device_mem_info(dev_id, &fb, &tb) && fb > 0) free_bytes[d] = fb;
+        else all_ok = false;
+    }
+    if (all_ok) in.device_free_bytes = free_bytes;
+
+    std::vector<int> level_begin, level_end;
+    std::vector<size_t> slice_bytes;
+    computeFreeVramAwareLevelPartition(in, level_begin, level_end, &slice_bytes);
+
+    for (int d = 0; d < N; ++d) {
+        device_buffers[d].level_begin = level_begin[d];
+        device_buffers[d].level_end = level_end[d];
     }
     device_buffers[N - 1].level_end = num_levels;
+
+    {
+        QString split;
+        for (int d = 0; d < N; ++d) {
+            if (d) split += QStringLiteral("; ");
+            double gb = (double)(d < (int)slice_bytes.size() ? slice_bytes[d] : 0) / (1024.0 * 1024.0 * 1024.0);
+            QString free_str = all_ok
+                ? QString::number((double)free_bytes[d] / (1024.0 * 1024.0 * 1024.0), 'f', 2) + QStringLiteral("GB free")
+                : QStringLiteral("no-vram");
+            split += QStringLiteral("dev%1[%2,%3) ~%4GB (%5)")
+                         .arg(d)
+                         .arg(device_buffers[d].level_begin)
+                         .arg(device_buffers[d].level_end)
+                         .arg(QString::number(gb, 'f', 2), free_str);
+        }
+        qDebug().noquote() << "M2a: free-VRAM-aware level split:" << split;
+    }
 
     // Derive per-device rebasing bases and local slab sizes.
     for (int d = 0; d < N; ++d) {
@@ -602,7 +806,6 @@ void HipPCfrSolver::computeLevelPartition() {
             dev.local_max_level_size = h_levels[dev.level_end].second;
         }
 
-        // Trainable base = min owned action offset.
         int trainable_base = -1;
         int local_trainable = 0;
         for (int L = dev.level_begin; L < dev.level_end; ++L) {
@@ -619,7 +822,6 @@ void HipPCfrSolver::computeLevelPartition() {
         dev.trainable_base = (trainable_base < 0) ? 0 : trainable_base;
         dev.local_trainable_size = local_trainable;
 
-        // Leaf base = min global leaf index among local states (owned + halo).
         int leaf_min = -1, leaf_max = -1;
         for (int i = dev.state_base; i < dev.state_base + dev.local_state_count; ++i) {
             int nt = unpack_node_type(h_states[i].packed);
@@ -632,7 +834,6 @@ void HipPCfrSolver::computeLevelPartition() {
         dev.leaf_base = (leaf_min < 0) ? 0 : leaf_min;
         dev.local_leaf_count = (leaf_min < 0) ? 0 : (leaf_max - leaf_min + 1);
 
-        // Showdown slice for owned levels.
         int sd_base = -1, sd_count = 0;
         for (int L = dev.level_begin; L < dev.level_end; ++L) {
             int lvl_sd_start = h_sd_levels[L].first;
@@ -1951,7 +2152,8 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
     int deck_size,
     int initial_board_size,
     const GpuPrecisionConfig& precision,
-    int active_device_count)
+    int active_device_count,
+    const std::vector<size_t>& device_free_bytes)
 {
     GpuVramEstimate est;
     if (!tree || !tree->getRoot()) {
@@ -1973,18 +2175,14 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
     uint64_t total_leaves = 0;
     uint64_t total_showdowns = 0;
     uint64_t max_level_size = 0;
-    std::vector<uint64_t> level_trainable(num_levels, 0);
     for (int L = 0; L < num_levels; ++L) {
         total_states += counts.states[L];
         total_trainable += counts.trainable[L];
         total_leaves += counts.leaves[L];
         total_showdowns += counts.showdowns[L];
         if (counts.states[L] > max_level_size) max_level_size = counts.states[L];
-        level_trainable[L] = counts.trainable[L];
     }
 
-    // Showdown combos estimate: setupShowdowns() deduplicates h_showdown_combs
-    // per unique river board, storing (range0 + range1) combos once per board.
     uint64_t unique_boards = 0;
     if (total_showdowns > 0) {
         if (initial_board_size <= 3 && remaining_deck >= 2) {
@@ -2014,84 +2212,26 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
 
     est.active_device_count = std::max(1, active_device_count);
     if (est.active_device_count > 1 && num_levels >= est.active_device_count) {
-        // Mirror computeLevelPartition(): weight each level by state count plus
-        // trainable demand, then greedily carve contiguous level ranges.
-        std::vector<long double> level_weight(num_levels, 0.0L);
-        long double total_weight = 0.0L;
-        for (int L = 0; L < num_levels; ++L) {
-            long double w = (long double)counts.states[L] + (long double)level_trainable[L];
-            level_weight[L] = w;
-            total_weight += w;
-        }
-        int N = est.active_device_count;
-        long double target = total_weight / (long double)N;
-        std::vector<int> level_begin(N, 0);
-        std::vector<int> level_end(N, 0);
-        int L = 0;
-        for (int d = 0; d < N; ++d) {
-            level_begin[d] = L;
-            int remaining_levels = num_levels - L;
-            int remaining_devices = N - d;
-            int max_take = remaining_levels - (remaining_devices - 1);
-            long double acc = 0.0L;
-            int take = 0;
-            while (take < max_take) {
-                if (take > 0 && acc + level_weight[L] * 0.5L >= target) break;
-                acc += level_weight[L];
-                ++L;
-                ++take;
-            }
-            if (take == 0) { acc += level_weight[L]; ++L; take = 1; }
-            level_end[d] = L;
-        }
-        level_end[N - 1] = num_levels;
+        LevelPartitionInput in;
+        in.states = counts.states;
+        in.trainable = counts.trainable;
+        in.leaves = counts.leaves;
+        in.showdowns = counts.showdowns;
+        in.total_node_data_size = (size_t)total_node_data_size;
+        in.precision = precision;
+        in.showdown_comb_count = (size_t)showdown_comb_estimate;
+        in.active_device_count = est.active_device_count;
+        in.device_free_bytes = device_free_bytes;
 
-        est.per_device_bytes.reserve(N);
-        for (int d = 0; d < N; ++d) {
-            int lb = level_begin[d];
-            int le = level_end[d];
-            bool is_last = (le >= num_levels);
-            int halo_level = is_last ? -1 : le;
+        std::vector<int> level_begin, level_end;
+        std::vector<size_t> slice_bytes;
+        computeFreeVramAwareLevelPartition(in, level_begin, level_end, &slice_bytes);
 
-            uint64_t owned_states = 0;
-            uint64_t local_max_level_size = 0;
-            uint64_t local_trainable = 0;
-            uint64_t local_leaves = 0;
-            uint64_t local_showdowns = 0;
-            for (int lv = lb; lv < le; ++lv) {
-                owned_states += counts.states[lv];
-                if (counts.states[lv] > local_max_level_size) local_max_level_size = counts.states[lv];
-                local_trainable += counts.trainable[lv];
-                local_leaves += counts.leaves[lv];
-                local_showdowns += counts.showdowns[lv];
-            }
-            uint64_t halo_states = 0;
-            if (halo_level >= 0) {
-                halo_states = counts.states[halo_level];
-                if (halo_states > local_max_level_size) local_max_level_size = halo_states;
-            }
-            uint64_t local_state_count = owned_states + halo_states;
-
-            size_t local_train_bytes = gpuBufferBytes(precision.trainable_regrets, (size_t)std::max((uint64_t)1, local_trainable));
-            size_t local_cum_bytes = gpuBufferBytes(precision.trainable_cum, (size_t)std::max((uint64_t)1, local_trainable));
-            size_t local_locked_bytes = (size_t)((local_trainable + 7) / 8);
-            if (local_locked_bytes == 0) local_locked_bytes = 1;
-            size_t reach_bytes = gpuBufferBytes(precision.reach, (size_t)std::max((uint64_t)1, local_max_level_size) * (size_t)total_node_data_size);
-            size_t util_bytes = gpuBufferBytes(precision.utilities, (size_t)std::max((uint64_t)1, local_max_level_size) * (size_t)total_node_data_size);
-            size_t leaf_bytes = gpuBufferBytes(precision.leaf_utilities, (size_t)std::max((uint64_t)1, local_leaves) * (size_t)total_node_data_size);
-
-            size_t slice_bytes = (size_t)std::max((uint64_t)1, local_state_count) * sizeof(GpuState)
-                + local_train_bytes + local_cum_bytes + local_locked_bytes
-                + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
-                + (d == 0 ? gpuBufferBytes(precision.reach, (size_t)total_node_data_size) : 0)
-                + (size_t)local_showdowns * sizeof(ShowdownPrecalc)
-                + (size_t)showdown_comb_estimate * sizeof(GpuShowdownComb)
-                + (size_t)total_node_data_size * sizeof(GpuRangeCard)
-                + (size_t)total_node_data_size * sizeof(int)
-                + 2 * (size_t)num_levels * sizeof(int)
-                + 2 * sizeof(float);
-            est.per_device_bytes.push_back(slice_bytes);
-            est.combined_demand_bytes += slice_bytes;
+        est.per_device_bytes.reserve(est.active_device_count);
+        for (int d = 0; d < est.active_device_count; ++d) {
+            size_t slice_bytes_d = (d < (int)slice_bytes.size()) ? slice_bytes[d] : 0;
+            est.per_device_bytes.push_back(slice_bytes_d);
+            est.combined_demand_bytes += slice_bytes_d;
         }
     } else {
         est.active_device_count = 1;
