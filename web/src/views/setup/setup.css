@@ -1,0 +1,330 @@
+/* Setup & Solve view — balanced 2-column 1080p-friendly workbench. */
+
+.setup-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+  padding: var(--space-4, 16px) var(--space-5, 20px) 24px;
+  color: var(--text-primary, #e6edf3);
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.setup-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4, 16px);
+  flex-wrap: wrap;
+}
+
+.setup-header__title h1 {
+  margin: 0 0 4px;
+  font-size: 1.35rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.setup-header__title p {
+  margin: 0;
+  color: var(--text-muted, #8b949e);
+  font-size: 0.85rem;
+  max-width: 68ch;
+}
+
+.setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--space-4, 16px);
+  align-items: start;
+  min-height: 0;
+}
+
+.setup-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 16px);
+  min-width: 0;
+}
+
+.setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--border, #30363d);
+  border-radius: var(--radius-md, 10px);
+  background: var(--surface-1, #0d1117);
+  min-width: 0;
+}
+
+.setup-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.setup-card__head h2 {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.setup-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid var(--border, #30363d);
+  border-radius: 999px;
+  background: var(--surface-2, #161b22);
+  color: var(--text-muted, #8b949e);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.setup-board-host {
+  min-width: 0;
+}
+
+/* Range summary cards */
+.range-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.range-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #30363d);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-2, #161b22);
+  min-width: 0;
+}
+
+.range-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.range-card__role {
+  display: block;
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted, #8b949e);
+  margin-bottom: 2px;
+}
+
+.range-card__combos {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-primary, #e6edf3);
+}
+
+.range-card__text {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: var(--text-muted, #8b949e);
+  max-height: 4.4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+}
+
+/* Numeric / select fields */
+.setup-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.setup-fields--engine {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.setup-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.setup-field > span {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted, #8b949e);
+}
+
+.setup-field .input,
+.sizing-input .input {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--border, #30363d);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-2, #161b22);
+  color: var(--text-primary, #e6edf3);
+  font-size: 0.85rem;
+}
+
+.setup-field .input:focus,
+.sizing-input .input:focus {
+  outline: 2px solid color-mix(in srgb, var(--accent, #58a6ff) 60%, transparent);
+  outline-offset: 1px;
+}
+
+/* Bet / raise sizing */
+.sizing-street {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border, #30363d);
+}
+
+.sizing-street:first-of-type {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.sizing-street__head strong {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.sizing-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+
+.sizing-input {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.sizing-input > span {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted, #8b949e);
+}
+
+/* 3-step action bar */
+.setup-card--actions {
+  gap: 10px;
+  border-color: color-mix(in srgb, var(--accent, #58a6ff) 40%, var(--border, #30363d));
+  background: color-mix(in srgb, var(--accent, #58a6ff) 6%, var(--surface-1, #0d1117));
+}
+
+.action-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.action-step {
+  flex: 1 1 auto;
+  min-height: 40px;
+  font-weight: 600;
+}
+
+.setup-status {
+  font-size: 0.8rem;
+  color: var(--text-muted, #8b949e);
+  min-height: 1.1em;
+}
+
+.setup-error {
+  padding: 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--danger, #ff7b72) 50%, var(--border, #30363d));
+  border-radius: var(--radius-sm, 6px);
+  background: color-mix(in srgb, var(--danger, #ff7b72) 12%, transparent);
+  color: var(--danger, #ff7b72);
+  font-size: 0.82rem;
+}
+
+/* VRAM fit card */
+.vram-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+}
+
+.vram-body p {
+  margin: 0;
+}
+
+.setup-muted {
+  color: var(--text-muted, #8b949e);
+  font-size: 0.8rem;
+}
+
+/* Solve progress card */
+.progress-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.progress-bar {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-2, #161b22);
+  border: 1px solid var(--border, #30363d);
+  overflow: hidden;
+}
+
+.progress-bar__fill {
+  height: 100%;
+  width: 0;
+  background: linear-gradient(90deg, var(--accent, #58a6ff), var(--success, #56d364));
+  transition: width 200ms ease;
+}
+
+.progress-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Modal host */
+.setup-modal-host {
+  position: relative;
+  z-index: 40;
+}
+
+/* Responsive fallback below 1080p */
+@media (max-width: 1024px) {
+  .setup-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .range-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 640px) {
+  .setup-fields,
+  .setup-fields--engine,
+  .sizing-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
