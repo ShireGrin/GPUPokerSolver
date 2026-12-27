@@ -1,5 +1,5 @@
-import { SolverClient, type GpuEstimateResponse, type SolverEngine, type SolverPrecision, type TreeEstimateResponse, type PlayerStreetConfig, type StreetCfg } from '../../api/solverClient';
-import { countRangeCombos, type RangeWeights } from '../../lib/ranges';
+import { SolverClient, type GpuEstimateResponse, type GpuMode, type SolverEngine, type SolverPrecision, type TreeEstimateResponse, type PlayerStreetConfig, type StreetCfg } from '../../api/solverClient';
+import { BB_DEFEND_VS_BTN_PRESET, BTN_OPEN_45_PRESET, countRangeCombos, tryParseRangeText, type RangeWeights } from '../../lib/ranges';
 import { sharedSolverTelemetry, type SolverTelemetrySnapshot } from '../../lib/useSolverTelemetry';
 import { createBoardPicker, type BoardPickerController } from '../../components/board-picker/board-picker';
 import { createRangeEditorModal } from '../../components/range-editor-modal/range-editor-modal';
@@ -17,6 +17,9 @@ interface SetupState {
   sizes: Record<Street, Record<Role, number[]>>;
   engine: SolverEngine;
   precision: SolverPrecision;
+  gpuMode: GpuMode;
+  threads: number;
+  useIsomorphism: boolean;
   iterations: number;
   exploitabilityTarget: number;
   status: string | null;
@@ -26,7 +29,7 @@ interface SetupState {
 
 const STREETS: Street[] = ['flop', 'turn', 'river'];
 const DEFAULT_STATE: SetupState = {
-  pot: 10,
+  pot: 100,
   effectiveStack: 100,
   raiseLimit: 3,
   allInThreshold: 0.67,
@@ -36,8 +39,11 @@ const DEFAULT_STATE: SetupState = {
     river: { oop: [50, 100], ip: [50, 100] },
   },
   engine: 'gpu_hip',
-  precision: 'fp32',
-  iterations: 200,
+  precision: 'fp16',
+  gpuMode: 'auto',
+  threads: 32,
+  useIsomorphism: true,
+  iterations: 500,
   exploitabilityTarget: 0.5,
   status: null,
   error: null,
@@ -89,8 +95,15 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   const startBtn = element.querySelector<HTMLButtonElement>('[data-action="start"]');
   const stopBtn = element.querySelector<HTMLButtonElement>('[data-action="stop"]');
 
-  let rangeText: Record<Role, string> = { ip: '', oop: '' };
-  let rangeWeights: Record<Role, RangeWeights> = { ip: {}, oop: {} };
+  let rangeText: Record<Role, string> = {
+    ip: BTN_OPEN_45_PRESET.rangeText,
+    oop: BB_DEFEND_VS_BTN_PRESET.rangeText,
+  };
+  let rangeWeights: Record<Role, RangeWeights> = {
+    ip: tryParseRangeText(BTN_OPEN_45_PRESET.rangeText) ?? {},
+    oop: tryParseRangeText(BB_DEFEND_VS_BTN_PRESET.rangeText) ?? {},
+  };
+  let threadsTouched = false;
 
   const picker = boardHost ? createBoardPicker({ mount: boardHost, onChange: () => updateBoardSummary() }) : null;
   const modal = modalHost
@@ -118,6 +131,25 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       if (comboEl) comboEl.textContent = `${combos.toFixed(1)} combos`;
       if (textEl) textEl.textContent = rangeText[role] || 'Empty range';
     }
+  };
+
+  const renderFields = (): void => {
+    const setVal = (selector: string, val: string): void => {
+      const el = element.querySelector<HTMLInputElement | HTMLSelectElement>(selector);
+      if (el) el.value = val;
+    };
+    setVal('[data-field="pot"]', String(state.pot));
+    setVal('[data-field="effectiveStack"]', String(state.effectiveStack));
+    setVal('[data-field="raiseLimit"]', String(state.raiseLimit));
+    setVal('[data-field="allInThreshold"]', String(state.allInThreshold));
+    setVal('[data-engine-field="engine"]', state.engine);
+    setVal('[data-engine-field="precision"]', state.precision);
+    setVal('[data-engine-field="gpuMode"]', state.gpuMode);
+    setVal('[data-engine-field="threads"]', String(state.threads));
+    setVal('[data-engine-field="iterations"]', String(state.iterations));
+    setVal('[data-engine-field="exploitabilityTarget"]', String(state.exploitabilityTarget));
+    const iso = element.querySelector<HTMLInputElement>('[data-engine-field="useIsomorphism"]');
+    if (iso) iso.checked = state.useIsomorphism;
   };
 
   const renderSizes = (): void => {
@@ -203,6 +235,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     try {
       await client.buildTree(buildPayload());
       state.status = 'Tree built.';
+      window.dispatchEvent(new CustomEvent('setup:tree-built', { bubbles: true }));
     } catch (err) {
       state.error = err instanceof Error ? err.message : String(err);
     }
@@ -217,6 +250,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       state.estimate = await client.estimateTree({
         engine: state.engine,
         precision: state.precision,
+        gpu_mode: state.gpuMode,
         board: picker ? boardString(picker) : undefined,
         range_oop: rangeText.oop,
         range_ip: rangeText.ip,
@@ -237,6 +271,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       await client.startSolve({
         engine: state.engine,
         precision: state.precision,
+        gpu_mode: state.gpuMode,
+        threads: state.threads,
+        use_isomorphism: state.useIsomorphism,
         iterations: state.iterations,
         accuracy: state.exploitabilityTarget,
       });
@@ -290,6 +327,14 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     if (target.dataset.engineField === 'exploitabilityTarget') state.exploitabilityTarget = Number(target.value) || 0;
     if (target.dataset.engineField === 'engine') state.engine = target.value as SolverEngine;
     if (target.dataset.engineField === 'precision') state.precision = target.value as SolverPrecision;
+    if (target.dataset.engineField === 'gpuMode') state.gpuMode = target.value as GpuMode;
+    if (target.dataset.engineField === 'threads') {
+      threadsTouched = true;
+      state.threads = Math.max(1, Number(target.value) || 1);
+    }
+    if (target.dataset.engineField === 'useIsomorphism' && target instanceof HTMLInputElement) {
+      state.useIsomorphism = target.checked;
+    }
     if (target.dataset.quick) {
       const street = target.dataset.quick as Street;
       const sizes = parseSizes(target.value);
@@ -306,10 +351,16 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     }
   };
 
-  (element as HTMLElement & { loadSpot?: (spot: { board: string; pot: number; effective_stack: number; range_oop: string; range_ip: string; bet_sizes?: { flop?: number[]; turn?: number[]; river?: number[] } }) => void }).loadSpot = (spot) => {
+  (element as HTMLElement & { loadSpot?: (spot: { board: string; pot: number; effective_stack: number; range_oop?: string; range_ip?: string; bet_sizes?: { flop?: number[]; turn?: number[]; river?: number[] } }) => void }).loadSpot = (spot) => {
     state.pot = Number(spot.pot) || state.pot;
     state.effectiveStack = Number(spot.effective_stack) || state.effectiveStack;
-    rangeText = { ...rangeText, oop: spot.range_oop ?? '', ip: spot.range_ip ?? '' };
+    const nextOop = spot.range_oop ?? rangeText.oop;
+    const nextIp = spot.range_ip ?? rangeText.ip;
+    rangeText = { oop: nextOop, ip: nextIp };
+    rangeWeights = {
+      oop: tryParseRangeText(nextOop) ?? {},
+      ip: tryParseRangeText(nextIp) ?? {},
+    };
     if (spot.bet_sizes) {
       for (const street of STREETS) {
         const sizes = spot.bet_sizes[street];
@@ -319,10 +370,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
         }
       }
     }
-    const potInput = element.querySelector<HTMLInputElement>('[data-field="pot"]');
-    if (potInput) potInput.value = String(state.pot);
-    const stackInput = element.querySelector<HTMLInputElement>('[data-field="effectiveStack"]');
-    if (stackInput) stackInput.value = String(state.effectiveStack);
+    renderFields();
     picker?.setBoard(spot.board);
     updateBoardSummary();
     renderRanges();
@@ -336,6 +384,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   element.addEventListener('input', onInput);
   element.addEventListener('change', onInput);
 
+  renderFields();
   renderSizes();
   renderRanges();
   updateBoardSummary();
@@ -343,7 +392,14 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   renderEstimate();
   renderProgress(sharedSolverTelemetry.getSnapshot());
 
-  const unsubscribe = sharedSolverTelemetry.subscribe((snap) => renderProgress(snap));
+  const unsubscribe = sharedSolverTelemetry.subscribe((snap) => {
+    if (!threadsTouched && snap.cpuCores && snap.cpuCores > 0 && state.threads !== snap.cpuCores) {
+      state.threads = snap.cpuCores;
+      const threadsInput = element.querySelector<HTMLInputElement>('[data-engine-field="threads"]');
+      if (threadsInput) threadsInput.value = String(state.threads);
+    }
+    renderProgress(snap);
+  });
   (element as HTMLElement & { destroy?: () => void }).destroy = () => {
     unsubscribe();
     element.removeEventListener('click', onClick);

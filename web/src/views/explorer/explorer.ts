@@ -21,8 +21,10 @@ import {
   cardDisplaySymbolColored,
   getLiveCards,
   tryParseBoard,
+  tryParseCard,
   type Card,
 } from '../../lib/cards';
+import { sharedSolverTelemetry } from '../../lib/useSolverTelemetry';
 import { createRangeMatrix, type RangeMatrixController, type RangeMatrixHeatData, type ActionColorKind, type StrategySlice } from '../../components/range-matrix/range-matrix';
 import templateHtml from './explorer.html?raw';
 import './explorer.css';
@@ -131,17 +133,59 @@ function breadcrumbLabel(node: SolveNodeResponse): string {
   return `${node.type} · Pot ${formatPot(node.pot)}`;
 }
 
-function computeAggregateFrequency(strategy: number[][][] | undefined, actionIndex: number): number {
+function parseComboCardInts(combo: string): [number, number] | null {
+  const trimmed = combo.trim();
+  if (trimmed.length < 4) return null;
+  const c1 = tryParseCard(trimmed.slice(0, 2));
+  const c2 = tryParseCard(trimmed.slice(2, 4));
+  if (!c1 || !c2) return null;
+  return [c1.index, c2.index];
+}
+
+function getComboActionVector(
+  matrix: number[][][] | undefined,
+  combo: string,
+  actionCount: number,
+): number[] | null {
+  if (!matrix || matrix.length === 0) return null;
+  const pair = parseComboCardInts(combo);
+  if (!pair) return null;
+  const [i, j] = pair;
+  const direct = matrix[i]?.[j];
+  if (Array.isArray(direct) && direct.length >= actionCount) return direct;
+  const swapped = matrix[j]?.[i];
+  if (Array.isArray(swapped) && swapped.length >= actionCount) return swapped;
+  return null;
+}
+
+function computeAggregateFrequency(
+  strategy: number[][][] | undefined,
+  combos: readonly string[] | undefined,
+  actionIndex: number,
+  actionCount: number,
+): number {
   if (!strategy || strategy.length === 0) return 0;
   let total = 0;
   let samples = 0;
-  for (const handClass of strategy) {
-    if (!handClass) continue;
-    for (const combo of handClass) {
-      if (!combo) continue;
-      const v = combo[actionIndex];
+  if (combos && combos.length > 0) {
+    for (const combo of combos) {
+      const vec = getComboActionVector(strategy, combo, actionCount);
+      if (!vec) continue;
+      const v = vec[actionIndex];
       if (typeof v === 'number' && Number.isFinite(v)) {
-        total += v;
+        total += clamp01(v);
+        samples += 1;
+      }
+    }
+    return samples === 0 ? 0 : clamp01(total / samples);
+  }
+  for (const row of strategy) {
+    if (!row) continue;
+    for (const vec of row) {
+      if (!vec || vec.length < actionCount) continue;
+      const v = vec[actionIndex];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        total += clamp01(v);
         samples += 1;
       }
     }
@@ -228,45 +272,60 @@ export function createExplorerView(options: {
   });
 
   const buildHeatData = (node: ActionNodeResponse): RangeMatrixHeatData => {
-    const data: Record<string, { strategy: StrategySlice[]; ev?: number }> = {};
+    const accum = new Map<string, { freqSums: number[]; count: number; evSum: number; evCount: number }>();
     const combos = node.combos ?? [];
     const strategy = node.strategy;
     const evs = node.evs;
-    if (!strategy || combos.length === 0) return data;
+    const actionCount = node.actions.length;
+    if (!strategy || combos.length === 0 || actionCount === 0) return {};
 
-    for (let comboIdx = 0; comboIdx < combos.length; comboIdx += 1) {
-      const combo = combos[comboIdx];
+    for (const combo of combos) {
       if (!combo) continue;
-      // Normalize combo to hand class code: pair -> 'AA', suited -> 'AKs', offsuit -> 'AKo'.
-      const normalized = normalizeComboToHandClass(combo);
-      if (!normalized) continue;
-      const entry = data[normalized] ?? { strategy: [] };
-      const slices: StrategySlice[] = entry.strategy.slice();
-      for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
-        const action = node.actions[aIdx];
-        const kind = actionKind(action);
-        const freq = strategy[aIdx]?.[comboIdx] ?? strategy[comboIdx]?.[aIdx] ?? 0;
-        const existing = slices.find((s) => s.label === actionLabel(action));
-        if (existing) {
-          (existing as { frequency: number }).frequency += clamp01(Number(freq));
-        } else {
-          slices.push({ label: actionLabel(action), color: ACTION_COLORS[kind], frequency: clamp01(Number(freq)) });
-        }
+      const handClass = normalizeComboToHandClass(combo);
+      if (!handClass) continue;
+      const stratVec = getComboActionVector(strategy, combo, actionCount);
+      if (!stratVec) continue;
+
+      let bucket = accum.get(handClass);
+      if (!bucket) {
+        bucket = { freqSums: new Array<number>(actionCount).fill(0), count: 0, evSum: 0, evCount: 0 };
+        accum.set(handClass, bucket);
       }
-      // Average EV across actions if provided.
-      let evSum = 0;
-      let evCount = 0;
-      if (evs) {
-        for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
-          const val = evs[aIdx]?.[comboIdx] ?? evs[comboIdx]?.[aIdx];
-          if (typeof val === 'number' && Number.isFinite(val)) {
-            evSum += val;
-            evCount += 1;
+      for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
+        bucket.freqSums[aIdx] += clamp01(Number(stratVec[aIdx] ?? 0));
+      }
+      bucket.count += 1;
+
+      const evVec = getComboActionVector(evs, combo, actionCount);
+      if (evVec) {
+        let weightedEv = 0;
+        let weightSum = 0;
+        for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
+          const evVal = evVec[aIdx];
+          const prob = clamp01(Number(stratVec[aIdx] ?? 0));
+          if (typeof evVal === 'number' && Number.isFinite(evVal)) {
+            weightedEv += prob * evVal;
+            weightSum += prob;
           }
         }
+        if (weightSum > 0) {
+          bucket.evSum += weightedEv / weightSum;
+          bucket.evCount += 1;
+        }
       }
-      if (evCount > 0) entry.ev = evSum / evCount;
-      data[normalized] = entry;
+    }
+
+    const data: Record<string, { strategy: StrategySlice[]; ev?: number }> = {};
+    for (const [handClass, bucket] of accum) {
+      const slices: StrategySlice[] = node.actions.map((action, aIdx) => ({
+        label: actionLabel(action),
+        color: ACTION_COLORS[actionKind(action)],
+        frequency: bucket.count > 0 ? clamp01(bucket.freqSums[aIdx] / bucket.count) : 0,
+      }));
+      data[handClass] = {
+        strategy: slices,
+        ev: bucket.evCount > 0 ? bucket.evSum / bucket.evCount : undefined,
+      };
     }
     return data;
   };
@@ -274,7 +333,7 @@ export function createExplorerView(options: {
   const renderAggregateBars = (node: ActionNodeResponse): void => {
     if (!aggregateEl) return;
     const infos: ActionInfo[] = node.actions.map((action, index) => {
-      const freq = computeAggregateFrequency(node.strategy, index);
+      const freq = computeAggregateFrequency(node.strategy, node.combos, index, node.actions.length);
       return {
         index,
         action,
@@ -398,23 +457,31 @@ export function createExplorerView(options: {
     const strategy = node.strategy;
     const evs = node.evs;
     const matching: { combo: string; slices: { label: string; freq: number; color: string }[]; ev: number | null }[] = [];
+    const actionCount = node.actions.length;
     for (let comboIdx = 0; comboIdx < combos.length; comboIdx += 1) {
       const combo = combos[comboIdx];
       if (!combo || normalizeComboToHandClass(combo) !== handClass) continue;
+      const stratVec = getComboActionVector(strategy, combo, actionCount);
+      const evVec = getComboActionVector(evs, combo, actionCount);
       const slices: { label: string; freq: number; color: string }[] = [];
-      for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
+      for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
         const action = node.actions[aIdx];
-        const freq = clamp01(Number(strategy?.[aIdx]?.[comboIdx] ?? strategy?.[comboIdx]?.[aIdx] ?? 0));
+        const freq = clamp01(Number(stratVec?.[aIdx] ?? 0));
         slices.push({ label: actionLabel(action), freq, color: ACTION_COLORS[actionKind(action)] });
       }
       let ev: number | null = null;
-      if (evs) {
-        let sum = 0; let count = 0;
-        for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
-          const v = evs[aIdx]?.[comboIdx] ?? evs[comboIdx]?.[aIdx];
-          if (typeof v === 'number' && Number.isFinite(v)) { sum += v; count += 1; }
+      if (evVec) {
+        let weightedEv = 0;
+        let weightSum = 0;
+        for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
+          const v = evVec[aIdx];
+          const p = slices[aIdx]?.freq ?? 0;
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            weightedEv += p * v;
+            weightSum += p;
+          }
         }
-        if (count > 0) ev = sum / count;
+        if (weightSum > 0) ev = weightedEv / weightSum;
       }
       matching.push({ combo, slices, ev });
     }
@@ -590,7 +657,7 @@ export function createExplorerView(options: {
 
   const reSolve = async (): Promise<void> => {
     try {
-      await client.startSolve({ engine: 'gpu_hip', precision: 'fp32', gpu_mode: 'auto', iterations: 500, accuracy: 0.5 });
+      await client.startSolve({ engine: 'gpu_hip', precision: 'fp16', gpu_mode: 'auto', iterations: 500, accuracy: 0.5 });
       if (lockStatus) lockStatus.textContent = 'Re-solve started.';
     } catch (error) {
       if (lockStatus) lockStatus.textContent = error instanceof Error ? `Re-solve failed: ${error.message}` : 'Re-solve failed.';
@@ -601,6 +668,29 @@ export function createExplorerView(options: {
   lockClearBtn?.addEventListener('click', () => { void clearLocks(); });
   lockResolveBtn?.addEventListener('click', () => { void reSolve(); });
 
+  let prevState = sharedSolverTelemetry.getSnapshot().state;
+  const unsubscribeTelemetry = sharedSolverTelemetry.subscribe((snap) => {
+    if ((prevState !== 'solved' && snap.state === 'solved') || (!hasTree && Boolean(snap.health?.has_tree))) {
+      void loadHealthAndTree();
+    }
+    prevState = snap.state;
+  });
+
+  const onReloadEvent = (): void => {
+    void loadHealthAndTree();
+  };
+  window.addEventListener('setup:explore-strategy', onReloadEvent);
+  window.addEventListener('setup:tree-built', onReloadEvent);
+
+  (element as HTMLElement & { destroy?: () => void }).destroy = () => {
+    disposed = true;
+    unsubscribeTelemetry();
+    window.removeEventListener('setup:explore-strategy', onReloadEvent);
+    window.removeEventListener('setup:tree-built', onReloadEvent);
+    matrix?.destroy();
+    element.remove();
+  };
+
   if (options.mount) options.mount.append(element);
 
   void loadHealthAndTree();
@@ -610,10 +700,10 @@ export function createExplorerView(options: {
 
 function normalizeComboToHandClass(combo: string): string | null {
   const trimmed = combo.trim();
-  if (trimmed.length < 2) return null;
+  if (trimmed.length < 4) return null;
   const rank1 = trimmed[0]?.toUpperCase() ?? '';
-  const rank2 = trimmed[1]?.toUpperCase() ?? '';
-  const suit1 = trimmed[2]?.toLowerCase() ?? '';
+  const suit1 = trimmed[1]?.toLowerCase() ?? '';
+  const rank2 = trimmed[2]?.toUpperCase() ?? '';
   const suit2 = trimmed[3]?.toLowerCase() ?? '';
   if (!rank1 || !rank2) return null;
   const hi = rankOrder(rank1) <= rankOrder(rank2) ? rank1 : rank2;

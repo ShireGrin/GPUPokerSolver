@@ -121,18 +121,34 @@
             <select class="input" data-engine-field="precision">
               <option value="fp32">FP32</option>
               <option value="bf16">BF16</option>
-              <option value="fp16">FP16</option>
+              <option value="fp16" selected>FP16</option>
               <option value="mixed_fp8">Mixed FP8</option>
               <option value="fp8">FP8</option>
             </select>
+          </label>
+          <label class="setup-field">
+            <span>GPU Mode</span>
+            <select class="input" data-engine-field="gpuMode">
+              <option value="auto" selected>Auto</option>
+              <option value="single">Single GPU</option>
+              <option value="multi">Multi GPU</option>
+            </select>
+          </label>
+          <label class="setup-field">
+            <span>Threads</span>
+            <input class="input" type="number" min="1" max="128" step="1" data-engine-field="threads" />
           </label>
           <label class="setup-field">
             <span>Iterations</span>
             <input class="input" type="number" min="1" step="1" data-engine-field="iterations" />
           </label>
           <label class="setup-field">
-            <span>Accuracy</span>
+            <span>Accuracy (%)</span>
             <input class="input" type="number" min="0" step="0.01" data-engine-field="exploitabilityTarget" />
+          </label>
+          <label class="setup-field setup-field--checkbox">
+            <span>Use Isomorphism</span>
+            <input type="checkbox" data-engine-field="useIsomorphism" checked />
           </label>
         </div>
       </section>

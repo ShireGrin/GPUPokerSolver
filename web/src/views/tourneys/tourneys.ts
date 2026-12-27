@@ -17,6 +17,7 @@ import {
 } from '../../api/companionClient.ts';
 import { cardDisplaySymbol, tryParseCard } from '../../lib/cards.ts';
 import templateHtml from './tourneys.html?raw';
+import './tourneys.css';
 
 export interface LoadSpotPayload {
   board: string;
@@ -140,11 +141,21 @@ function splitCards(board: string | null | undefined): string[] {
   if (!board) {
     return [];
   }
-  return String(board)
+  const tokens = String(board)
     .split(/[\s,]+/)
     .map((part) => part.trim())
-    .filter((part) => part.length >= 2)
-    .map((part) => part.slice(0, 2));
+    .filter((part) => part.length >= 2);
+  const out: string[] = [];
+  for (const token of tokens) {
+    if (token.length >= 4 && token.length % 2 === 0) {
+      for (let i = 0; i < token.length; i += 2) {
+        out.push(token.slice(i, i + 2));
+      }
+    } else {
+      out.push(token.slice(0, 2));
+    }
+  }
+  return out;
 }
 
 function cardSuit(code: string): string {
