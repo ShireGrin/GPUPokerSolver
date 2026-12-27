@@ -994,15 +994,20 @@ void HipPCfrSolver::allocateDeviceMemory() {
         size_t util_bytes = gpuBufferBytes(precision_.utilities, local_level_rows * (size_t)total_node_data_size);
         size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, dev.local_leaf_count) * (size_t)total_node_data_size);
 
-        dev.d_reach_probs_in = hip_allocate_device(reach_bytes, device_id);
-        dev.d_reach_probs_out = hip_allocate_device(reach_bytes, device_id);
-        dev.d_utilities_in = hip_allocate_device(util_bytes, device_id);
-        dev.d_utilities_out = hip_allocate_device(util_bytes, device_id);
+        // Part 1: alias reach and utility ping-pong buffers onto two shared
+        // allocations sized max(reach_bytes, util_bytes). Forward pass uses
+        // reach only; backward pass uses utilities only (and passes nullptr
+        // for reach), so the two families never overlap in time.
+        size_t scratch_bytes = std::max(reach_bytes, util_bytes);
+        dev.d_scratch_a = hip_allocate_device(scratch_bytes, device_id);
+        dev.d_scratch_b = hip_allocate_device(scratch_bytes, device_id);
+        dev.d_reach_probs_in = dev.d_scratch_a;
+        dev.d_reach_probs_out = dev.d_scratch_b;
+        dev.d_utilities_in = dev.d_scratch_a;
+        dev.d_utilities_out = dev.d_scratch_b;
         dev.d_leaf_utilities = hip_allocate_device(leaf_bytes, device_id);
-        if (dev.d_reach_probs_in) hip_memset_device(dev.d_reach_probs_in, 0, reach_bytes, device_id);
-        if (dev.d_reach_probs_out) hip_memset_device(dev.d_reach_probs_out, 0, reach_bytes, device_id);
-        if (dev.d_utilities_in) hip_memset_device(dev.d_utilities_in, 0, util_bytes, device_id);
-        if (dev.d_utilities_out) hip_memset_device(dev.d_utilities_out, 0, util_bytes, device_id);
+        if (dev.d_scratch_a) hip_memset_device(dev.d_scratch_a, 0, scratch_bytes, device_id);
+        if (dev.d_scratch_b) hip_memset_device(dev.d_scratch_b, 0, scratch_bytes, device_id);
         if (dev.d_leaf_utilities) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, device_id);
 
         if (d == 0) {
@@ -1110,12 +1115,16 @@ void HipPCfrSolver::freeDeviceMemory() {
         if (dev.d_states) { hip_free_device(dev.d_states, device_id); dev.d_states = nullptr; }
         if (dev.d_regrets) { hip_free_device(dev.d_regrets, device_id); dev.d_regrets = nullptr; }
         if (dev.d_cum_strategies) { hip_free_device(dev.d_cum_strategies, device_id); dev.d_cum_strategies = nullptr; }
-        if (dev.d_reach_probs_in) { hip_free_device(dev.d_reach_probs_in, device_id); dev.d_reach_probs_in = nullptr; }
-        if (dev.d_reach_probs_out) { hip_free_device(dev.d_reach_probs_out, device_id); dev.d_reach_probs_out = nullptr; }
+        // Part 1: d_reach_probs_in/out and d_utilities_in/out are aliases of
+        // d_scratch_a/b; free each underlying allocation exactly once.
+        dev.d_reach_probs_in = nullptr;
+        dev.d_reach_probs_out = nullptr;
+        dev.d_utilities_in = nullptr;
+        dev.d_utilities_out = nullptr;
+        if (dev.d_scratch_a) { hip_free_device(dev.d_scratch_a, device_id); dev.d_scratch_a = nullptr; }
+        if (dev.d_scratch_b) { hip_free_device(dev.d_scratch_b, device_id); dev.d_scratch_b = nullptr; }
         if (dev.d_root_reach_probs) { hip_free_device(dev.d_root_reach_probs, device_id); dev.d_root_reach_probs = nullptr; }
         if (dev.d_leaf_utilities) { hip_free_device(dev.d_leaf_utilities, device_id); dev.d_leaf_utilities = nullptr; }
-        if (dev.d_utilities_in) { hip_free_device(dev.d_utilities_in, device_id); dev.d_utilities_in = nullptr; }
-        if (dev.d_utilities_out) { hip_free_device(dev.d_utilities_out, device_id); dev.d_utilities_out = nullptr; }
         if (dev.d_locked) { hip_free_device(dev.d_locked, device_id); dev.d_locked = nullptr; }
 
         if (dev.d_showdowns) { hip_free_device(dev.d_showdowns, device_id); dev.d_showdowns = nullptr; }
@@ -1287,9 +1296,8 @@ void HipPCfrSolver::train() {
 
         hipStreamBeginCapture(dev.stream, hipStreamCaptureModeGlobal);
 
-        // 0. memset utilities
-        hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
-        hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
+        // 0. memset leaf utilities (utilities_in/out alias reach buffers, so
+        // they are zeroed after the forward pass and before the backward pass).
         hipMemsetAsync(dev.d_leaf_utilities, 0, gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size), dev.stream);
 
         // Restore root reach probabilities for Level 0
@@ -1329,6 +1337,11 @@ void HipPCfrSolver::train() {
 
             std::swap(current_reach, next_reach);
         }
+
+        // Forward pass finished: reach buffers are no longer needed. Zero the
+        // aliased utility ping-pong buffers before the backward pass.
+        hipMemsetAsync(dev.d_utilities_in, 0, utilities_bytes_size, dev.stream);
+        hipMemsetAsync(dev.d_utilities_out, 0, utilities_bytes_size, dev.stream);
 
         // 3. Backward Pass per level (bottom-up)
         void* current_util = dev.d_utilities_in;
@@ -1529,6 +1542,12 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                 destroy_partial();
                 return false;
             }
+            // Part 1: utility ping-pong buffers alias the reach buffers. The
+            // forward pass has completed before this backward graph is launched,
+            // so zero the aliased utility buffers at the start of backward.
+            size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
+            if (dev.d_utilities_in && util_bytes > 0) hipMemsetAsync(dev.d_utilities_in, 0, util_bytes, dev.stream);
+            if (dev.d_utilities_out && util_bytes > 0) hipMemsetAsync(dev.d_utilities_out, 0, util_bytes, dev.stream);
             for (int L = dev.level_end - 1; L >= dev.level_begin; --L) {
                 int level_start_local = h_levels[L].first - dev.state_base;
                 int next_global_first = (L + 1 < num_levels) ? h_levels[L + 1].first : (dev.state_base + dev.local_state_count);
@@ -1703,13 +1722,11 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
             hip_sync_stream(dev.stream, dev.device_id);
         }
 
-        // Reset utilities for this iteration.
+        // Reset leaf utilities for this iteration. Utility ping-pong buffers
+        // alias the reach buffers and are zeroed after the forward pass.
         for (int d = 0; d < active_device_count; ++d) {
             DeviceBuffers& dev = device_buffers[d];
             hip_initialize_device(dev.device_id);
-            size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
-            if (dev.d_utilities_in && util_bytes > 0) hip_memset_device(dev.d_utilities_in, 0, util_bytes, dev.device_id);
-            if (dev.d_utilities_out && util_bytes > 0) hip_memset_device(dev.d_utilities_out, 0, util_bytes, dev.device_id);
             size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)dev.local_leaf_count * (size_t)total_node_data_size);
             if (dev.d_leaf_utilities && leaf_bytes > 0) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, dev.device_id);
         }
@@ -1853,6 +1870,13 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     }
                 }
                 continue;
+            }
+            // Part 1: zero aliased utility ping-pong buffers right before the
+            // backward pass, after this device's forward pass is complete.
+            {
+                size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
+                if (dev.d_utilities_in && util_bytes > 0) hip_memset_device(dev.d_utilities_in, 0, util_bytes, dev.device_id);
+                if (dev.d_utilities_out && util_bytes > 0) hip_memset_device(dev.d_utilities_out, 0, util_bytes, dev.device_id);
             }
             void* current_util = dev.d_utilities_in;
             void* next_util = dev.d_utilities_out;
@@ -2034,7 +2058,7 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVram() const {
                 size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, dev.local_leaf_count) * (size_t)total_node_data_size);
                 slice_bytes = (size_t)std::max(1, dev.local_state_count) * sizeof(GpuState)
                     + local_train_bytes + local_cum_bytes + local_locked_bytes
-                    + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+                    + 2 * std::max(reach_bytes, util_bytes) + leaf_bytes
                     + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
                     + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
                     + h_showdown_combs.size() * sizeof(GpuShowdownComb)
@@ -2167,9 +2191,12 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
     est.regrets_bytes = gpuBufferBytes(precision.trainable_regrets, (size_t)total_trainable);
     est.cum_strategies_bytes = gpuBufferBytes(precision.trainable_cum, (size_t)total_trainable);
     est.locked_bytes = (size_t)std::max<size_t>(1, (total_trainable + 7) / 8);
-    est.reach_bytes = gpuBufferBytes(precision.reach, (size_t)max_level_size * (size_t)total_node_data_size) * 2
+    // Part 1: reach and utility ping-pong buffers are aliased onto one shared pair.
+    size_t reach_level_bytes = gpuBufferBytes(precision.reach, (size_t)max_level_size * (size_t)total_node_data_size);
+    size_t util_level_bytes = gpuBufferBytes(precision.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
+    est.reach_bytes = std::max(reach_level_bytes, util_level_bytes) * 2
         + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
-    est.utilities_bytes = gpuBufferBytes(precision.utilities, (size_t)max_level_size * (size_t)total_node_data_size) * 2;
+    est.utilities_bytes = 0;
     est.leaf_utilities_bytes = gpuBufferBytes(precision.leaf_utilities, (size_t)total_leaves * (size_t)total_node_data_size);
     est.showdown_bytes = (size_t)total_showdowns * sizeof(ShowdownPrecalc)
         + (size_t)showdown_comb_estimate * sizeof(GpuShowdownComb);
@@ -2223,16 +2250,16 @@ void HipPCfrSolver::printExpectedVramUsage() {
         if (pair.second > max_level_size) max_level_size = pair.second;
     }
     
-    // reach_probs_in and reach_probs_out
+    // Part 1: reach and utility ping-pong buffers are aliased onto two shared
+    // scratch allocations sized max(reach_bytes, util_bytes).
     size_t root_reach_probs_bytes = gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
-    size_t reach_probs_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size) * 2 + root_reach_probs_bytes; // in, out, root
-    
-    // utilities_in and utilities_out
-    size_t utilities_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size) * 2;
+    size_t reach_level_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size);
+    size_t util_level_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size);
+    size_t scratch_bytes = std::max(reach_level_bytes, util_level_bytes) * 2;
+    size_t reach_probs_bytes = scratch_bytes + root_reach_probs_bytes;
     
     // leaf utilities
-    size_t leaf_utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
-    utilities_bytes += leaf_utilities_bytes;
+    size_t utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
 
     size_t showdowns_bytes = h_showdowns.size() * sizeof(ShowdownPrecalc);
     size_t showdown_combs_bytes = h_showdown_combs.size() * sizeof(GpuShowdownComb);
@@ -2263,8 +2290,8 @@ void HipPCfrSolver::printExpectedVramUsage() {
     qDebug().noquote() << "d_regrets Buffer:        " << static_cast<double>(regrets_bytes) / (1024.0 * 1024.0) << " MB";
     qDebug().noquote() << "d_cum_strategies Buffer: " << static_cast<double>(cum_strategies_bytes) / (1024.0 * 1024.0) << " MB";
     qDebug().noquote() << "d_locked Buffer:         " << static_cast<double>(locked_bytes) / (1024.0 * 1024.0) << " MB";
-    qDebug().noquote() << "d_reach_probs Buffer:    " << static_cast<double>(reach_probs_bytes) / (1024.0 * 1024.0) << " MB";
-    qDebug().noquote() << "d_utilities Buffer:      " << static_cast<double>(utilities_bytes) / (1024.0 * 1024.0) << " MB";
+    qDebug().noquote() << "d_scratch_a/b Buffer:    " << static_cast<double>(scratch_bytes) / (1024.0 * 1024.0) << " MB";
+    qDebug().noquote() << "d_leaf_utilities Buffer: " << static_cast<double>(utilities_bytes) / (1024.0 * 1024.0) << " MB";
     qDebug().noquote() << "Showdown Precalc Buffers:" << static_cast<double>(showdowns_bytes + showdown_combs_bytes) / (1024.0 * 1024.0) << " MB";
     qDebug().noquote() << "Misc (Maps) Buffers:       " << static_cast<double>(map_bytes) / (1024.0 * 1024.0) << " MB";
     qDebug().noquote() << "------------------------------------------------------------------------------------------";
@@ -2326,7 +2353,7 @@ void HipPCfrSolver::printExpectedVramUsage() {
             size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, dev.local_leaf_count) * (size_t)total_node_data_size);
             size_t slice_bytes = (size_t)std::max(1, dev.local_state_count) * sizeof(GpuState)
                 + local_train_bytes + local_cum_bytes + local_locked_bytes
-                + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+                + 2 * std::max(reach_bytes, util_bytes) + leaf_bytes
                 + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
                 + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
                 + h_showdown_combs.size() * sizeof(GpuShowdownComb)

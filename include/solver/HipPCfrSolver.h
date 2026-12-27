@@ -190,6 +190,10 @@ class HipPCfrSolver : public PCfrSolver {
             void* d_regrets = nullptr;         // float* or __half*
             void* d_cum_strategies = nullptr;  // float* or __half*
             uint8_t* d_locked = nullptr;
+            // Part 1: reach and utility ping-pong buffers alias two shared
+            // scratch allocations sized max(reach_bytes, util_bytes).
+            void* d_scratch_a = nullptr;
+            void* d_scratch_b = nullptr;
             void* d_reach_probs_in = nullptr;
             void* d_root_reach_probs = nullptr;
             void* d_reach_probs_out = nullptr;
