@@ -1,49 +1,71 @@
+/**
+ * Bootstrap for GPUPokerSolver Studio.
+ *
+ * Mounts the modular application shell and wires the three modular views:
+ *   - tourneys: PT4 tournament / hand review (Companion API)
+ *   - setup:    Spot setup, tree building, VRAM estimate & solve
+ *   - strategy: Strategy & Lock explorer
+ */
+
 import { SolverClient } from './api/solverClient.ts';
 import { CompanionClient } from './api/companionClient.ts';
-import { createSpotSetupPanel } from './components/SpotSetupPanel.ts';
-import { createTourneyReviewPanel } from './components/TourneyReviewPanel.ts';
-import { StrategyExplorer } from './components/StrategyExplorer.ts';
-import { StrategyHeatmap } from './components/StrategyHeatmap.ts';
-import { NodeLockingPanel } from './components/NodeLockingPanel.ts';
-import { sharedSolverTelemetry, type SolverTelemetrySnapshot } from './lib/useSolverTelemetry.ts';
+import { sharedSolverTelemetry } from './lib/useSolverTelemetry.ts';
 import { createAppShell } from './shell/app-shell.ts';
-import './shell/app-shell.css';
+import { createTourneysView } from './views/tourneys/tourneys.ts';
+import { createSetupView } from './views/setup/setup.ts';
+import { createExplorerView } from './views/explorer/explorer.ts';
 import './styles/tokens.css';
-import './styles/spotSetupPanel.css';
-import './styles/strategyExplorer.css';
-import './styles/strategyHeatmap.css';
-import './styles/nodeLockingPanel.css';
-import './styles/tourneyReviewPanel.css';
+import './shell/app-shell.css';
 
 const root = document.querySelector<HTMLDivElement>('#app');
+
 if (root) {
   root.innerHTML = '';
-  const shell = createAppShell({ store: sharedSolverTelemetry, initialView: 'setup', mount: root });
-  const client = new SolverClient({ baseUrl: sharedSolverTelemetry.getSnapshot().baseUrl });
-  const tourneys = shell.getViewPanel('tourneys');
-  const setup = shell.getViewPanel('setup');
-  const strategy = shell.getViewPanel('strategy');
-  const spot = createSpotSetupPanel({ store: sharedSolverTelemetry, client, mount: setup ?? undefined });
-  const review = createTourneyReviewPanel({
-    client: new CompanionClient(),
-    mount: tourneys ?? undefined,
-    onLoadSpot: (payload) => { spot.loadSpot(payload); shell.setView('setup'); },
+
+  const shell = createAppShell({
+    store: sharedSolverTelemetry,
+    initialView: 'setup',
+    mount: root,
   });
-  void review.refresh();
-  const explorerHost = document.createElement('div');
-  const heatmapHost = document.createElement('div');
-  const lockHost = document.createElement('div');
-  strategy?.append(explorerHost, heatmapHost, lockHost);
-  const heatmap = new StrategyHeatmap();
-  const locking = new NodeLockingPanel({ client });
-  const explorer = new StrategyExplorer({ client, onSelectionChange: (s) => { heatmap.setNode(s.node); locking.setNode(s.node, s.cards); } });
-  heatmapHost.append(heatmap.element);
-  lockHost.append(locking.element);
-  void explorer.mount(explorerHost).catch(() => undefined);
-  let prevState = sharedSolverTelemetry.getSnapshot().state;
-  sharedSolverTelemetry.subscribe((snap: SolverTelemetrySnapshot) => {
-    if (snap.baseUrl !== client.getBaseUrl()) client.setBaseUrl(snap.baseUrl);
-    if (prevState !== 'solved' && snap.state === 'solved') void explorer.loadRoot().catch(() => undefined);
-    prevState = snap.state;
+
+  const solverClient = new SolverClient({ baseUrl: sharedSolverTelemetry.getSnapshot().baseUrl });
+  const companionClient = new CompanionClient();
+
+  const tourneysHost = shell.getViewPanel('tourneys');
+  const setupHost = shell.getViewPanel('setup');
+  const strategyHost = shell.getViewPanel('strategy');
+
+  // Setup & Solve view
+  const setupView = createSetupView({ mount: setupHost ?? undefined, client: solverClient });
+
+  // Tourneys view — loads a hand spot into Setup & Solve then switches tabs.
+  const tourneysView = createTourneysView({
+    client: companionClient,
+    mount: tourneysHost ?? undefined,
+    onLoadSpot: (spot) => {
+      const setupEl = setupView as HTMLElement & { loadSpot?: (s: typeof spot) => void };
+      setupEl.loadSpot?.(spot);
+      shell.setView('setup');
+    },
+  });
+  void tourneysView.refresh();
+
+  // Strategy & Lock explorer view
+  createExplorerView({
+    mount: strategyHost ?? undefined,
+    client: solverClient,
+    onNavigate: (view) => shell.setView(view),
+  });
+
+  // Keep the solver client base URL in sync with the telemetry store.
+  sharedSolverTelemetry.subscribe((snap) => {
+    if (snap.baseUrl !== solverClient.getBaseUrl()) {
+      solverClient.setBaseUrl(snap.baseUrl);
+    }
+  });
+
+  // "Explore Strategy ->" from Setup & Solve switches to the explorer tab.
+  window.addEventListener('setup:explore-strategy', () => {
+    shell.setView('strategy');
   });
 }

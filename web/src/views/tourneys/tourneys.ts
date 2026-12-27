@@ -16,8 +16,16 @@ import {
   type VillainProfile,
 } from '../../api/companionClient.ts';
 import { cardDisplaySymbol, tryParseCard } from '../../lib/cards.ts';
-import type { LoadSpotPayload } from '../../components/SpotSetupPanel.ts';
 import templateHtml from './tourneys.html?raw';
+
+export interface LoadSpotPayload {
+  board: string;
+  pot: number;
+  effective_stack: number;
+  range_oop?: string;
+  range_ip?: string;
+  bet_sizes?: { flop?: number[]; turn?: number[]; river?: number[] };
+}
 
 export type SpotVariant = 'gto' | 'villain';
 export type ParticipationMode = 'smart' | 'flop_hu' | 'all';

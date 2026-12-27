@@ -306,6 +306,32 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     }
   };
 
+  (element as HTMLElement & { loadSpot?: (spot: { board: string; pot: number; effective_stack: number; range_oop: string; range_ip: string; bet_sizes?: { flop?: number[]; turn?: number[]; river?: number[] } }) => void }).loadSpot = (spot) => {
+    state.pot = Number(spot.pot) || state.pot;
+    state.effectiveStack = Number(spot.effective_stack) || state.effectiveStack;
+    rangeText = { ...rangeText, oop: spot.range_oop ?? '', ip: spot.range_ip ?? '' };
+    if (spot.bet_sizes) {
+      for (const street of STREETS) {
+        const sizes = spot.bet_sizes[street];
+        if (sizes && sizes.length > 0) {
+          state.sizes[street].oop = [...sizes];
+          state.sizes[street].ip = [...sizes];
+        }
+      }
+    }
+    const potInput = element.querySelector<HTMLInputElement>('[data-field="pot"]');
+    if (potInput) potInput.value = String(state.pot);
+    const stackInput = element.querySelector<HTMLInputElement>('[data-field="effectiveStack"]');
+    if (stackInput) stackInput.value = String(state.effectiveStack);
+    picker?.setBoard(spot.board);
+    updateBoardSummary();
+    renderRanges();
+    renderSizes();
+    state.status = 'Loaded spot from tourney review.';
+    state.error = null;
+    renderStatus();
+  };
+
   element.addEventListener('click', onClick);
   element.addEventListener('input', onInput);
   element.addEventListener('change', onInput);
