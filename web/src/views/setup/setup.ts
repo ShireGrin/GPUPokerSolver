@@ -22,6 +22,7 @@ interface SetupState {
   useIsomorphism: boolean;
   iterations: number;
   exploitabilityTarget: number;
+  logInterval: number;
   status: string | null;
   error: string | null;
   estimate: TreeEstimateResponse | null;
@@ -43,8 +44,9 @@ const DEFAULT_STATE: SetupState = {
   gpuMode: 'auto',
   threads: 32,
   useIsomorphism: true,
-  iterations: 500,
+  iterations: 4000,
   exploitabilityTarget: 0.5,
+  logInterval: 40,
   status: null,
   error: null,
   estimate: null,
@@ -133,7 +135,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   const updateBoardSummary = (): void => {
     if (!boardSummary) return;
     const text = picker ? boardString(picker) : '';
-    boardSummary.textContent = text || 'No board';
+    const count = picker ? picker.getCards().length : 0;
+    const streetTag = count === 3 ? 'Flop' : count === 4 ? 'Turn' : count === 5 ? 'River' : '';
+    boardSummary.textContent = text ? (streetTag ? `${streetTag} · ${text}` : text) : 'No board';
   };
 
   const renderRanges = (): void => {
@@ -161,6 +165,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     setVal('[data-engine-field="threads"]', String(state.threads));
     setVal('[data-engine-field="iterations"]', String(state.iterations));
     setVal('[data-engine-field="exploitabilityTarget"]', String(state.exploitabilityTarget));
+    setVal('[data-engine-field="logInterval"]', String(state.logInterval));
     const iso = element.querySelector<HTMLInputElement>('[data-engine-field="useIsomorphism"]');
     if (iso) iso.checked = state.useIsomorphism;
   };
@@ -208,11 +213,13 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     progressState.textContent = snap.state;
     const max = snap.maxIterations || state.iterations;
     const pct = max > 0 ? Math.max(0, Math.min(100, (snap.iteration / max) * 100)) : 0;
-    progressFill.style.width = `${pct.toFixed(1)}%`;
+    const explText = snap.exploitability !== null ? `${snap.exploitability.toFixed(3)}%` : '—';
+    const elapsedSec = snap.elapsedMs > 0 ? `${(snap.elapsedMs / 1000).toFixed(2)}s` : '';
+    progressFill.style.width = `${(snap.state === 'solved' ? 100 : pct).toFixed(1)}%`;
     progressText.textContent = snap.state === 'solving'
-      ? `${snap.iteration}/${max} iterations · exploit ${snap.exploitability ?? '—'}%`
+      ? `${snap.iteration}/${max} iterations · exploit ${explText}`
       : snap.state === 'solved'
-        ? 'Solve complete. Explore strategy.'
+        ? `Solved in ${snap.iteration}/${max} iters · exploit ${explText}${elapsedSec ? ` · ${elapsedSec}` : ''}`
         : snap.state === 'building'
           ? 'Building tree...'
           : 'No active solve.';
@@ -225,8 +232,8 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     const oopCfg: PlayerStreetConfig = {};
     const ipCfg: PlayerStreetConfig = {};
     for (const street of STREETS) {
-      const oopStreet: StreetCfg = { bet_sizes: state.sizes[street].oop, raise_sizes: state.sizes[street].oop };
-      const ipStreet: StreetCfg = { bet_sizes: state.sizes[street].ip, raise_sizes: state.sizes[street].ip };
+      const oopStreet: StreetCfg = { bet: state.sizes[street].oop, raise: state.sizes[street].oop, allin: true };
+      const ipStreet: StreetCfg = { bet: state.sizes[street].ip, raise: state.sizes[street].ip, allin: true };
       oopCfg[street] = oopStreet;
       ipCfg[street] = ipStreet;
     }
@@ -248,9 +255,10 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     state.error = null;
     renderStatus();
     try {
-      await client.buildTree(buildPayload());
+      const payload = buildPayload();
+      await client.buildTree(payload);
       state.status = 'Tree built.';
-      window.dispatchEvent(new CustomEvent('setup:tree-built', { bubbles: true }));
+      window.dispatchEvent(new CustomEvent('setup:tree-built', { bubbles: true, detail: { board: payload.board } }));
       renderStatus();
       return true;
     } catch (err) {
@@ -309,6 +317,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
         use_isomorphism: state.useIsomorphism,
         iterations: state.iterations,
         accuracy: state.exploitabilityTarget,
+        log_interval: state.logInterval,
       });
       state.status = 'Solve started.';
     } catch (err) {
@@ -358,6 +367,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     if (target.dataset.field === 'allInThreshold') state.allInThreshold = Number(target.value) || 0;
     if (target.dataset.engineField === 'iterations') state.iterations = Number(target.value) || 1;
     if (target.dataset.engineField === 'exploitabilityTarget') state.exploitabilityTarget = Number(target.value) || 0;
+    if (target.dataset.engineField === 'logInterval') state.logInterval = Math.max(1, Number(target.value) || 1);
     if (target.dataset.engineField === 'engine') state.engine = target.value as SolverEngine;
     if (target.dataset.engineField === 'precision') state.precision = target.value as SolverPrecision;
     if (target.dataset.engineField === 'gpuMode') state.gpuMode = target.value as GpuMode;

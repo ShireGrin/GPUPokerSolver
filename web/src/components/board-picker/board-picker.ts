@@ -230,6 +230,7 @@ export function createBoardPicker(options: BoardPickerOptions = {}): BoardPicker
           class="board-picker__slot${active ? ' is-active' : ''}${filled ? ' is-filled' : ''}"
           data-board-slot="${slotIndex}"
           aria-label="${escapeAttr(aria)}"
+          title="${filled ? 'Click to clear this card' : 'Click to target this slot'}"
           aria-pressed="${active}"
         >
           <span class="board-picker__slot-label">${escapeAttr(label)}</span>
