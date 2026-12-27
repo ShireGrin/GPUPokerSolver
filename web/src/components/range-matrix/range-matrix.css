@@ -17,6 +17,13 @@
   gap: var(--space-2, 8px);
 }
 
+.range-matrix__toolbar-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
 .range-matrix__modes {
   display: inline-flex;
   flex-wrap: wrap;
@@ -25,6 +32,34 @@
   border: 1px solid var(--border, #243040);
   border-radius: 999px;
   background: var(--panel-2, #161e29);
+}
+
+.range-matrix__painter-toggle {
+  appearance: none;
+  border: 1px solid var(--border, #243040);
+  border-radius: 999px;
+  background: var(--panel-2, #161e29);
+  color: var(--text-muted, #8b98a9);
+  padding: 5px 12px;
+  font: inherit;
+  font-size: var(--text-xs, 11px);
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.range-matrix__painter-toggle:hover,
+.range-matrix__painter-toggle:focus-visible {
+  color: var(--text, #e6edf3);
+  border-color: var(--border-strong, #33465e);
+  outline: none;
+}
+
+.range-matrix__painter-toggle.is-active {
+  background: var(--info-bg, rgba(59, 130, 246, 0.16));
+  border-color: var(--info, #3b82f6);
+  color: #dbeafe;
 }
 
 .range-matrix__mode-button {
@@ -124,6 +159,39 @@
 
 .range-matrix__cell.is-dimmed {
   opacity: 0.42;
+}
+
+.range-matrix__cell.is-locked {
+  border-color: var(--warning, #f59e0b);
+}
+
+/* Lock badge shown only on locked hand classes. */
+.range-matrix__lock {
+  display: none;
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  z-index: 2;
+  font-size: 0.5rem;
+  line-height: 1;
+  color: var(--accent-strong, #fbbf24);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+  pointer-events: none;
+}
+
+.range-matrix__cell.is-locked .range-matrix__lock {
+  display: block;
+}
+
+/* Painter mode: drag across cells without text selection. */
+.range-matrix.is-painter-mode .range-matrix__grid {
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.range-matrix.is-painter-mode .range-matrix__cell {
+  cursor: crosshair;
 }
 
 /* Full-cell proportional action-color heatmap (Qt StrategyItemDelegate style). */

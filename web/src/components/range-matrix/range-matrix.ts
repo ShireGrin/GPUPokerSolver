@@ -95,9 +95,16 @@ export interface RangeMatrixHoverDetail {
   readonly handClass: string | null;
 }
 
+export interface RangeMatrixPaintDetail {
+  readonly handClass: string;
+  readonly weight: number;
+  readonly mode: RangeMatrixMode;
+}
+
 export const RANGE_MATRIX_CHANGE_EVENT = 'range-matrix:change' as const;
 export const RANGE_MATRIX_SELECT_EVENT = 'range-matrix:select' as const;
 export const RANGE_MATRIX_HOVER_EVENT = 'range-matrix:hover' as const;
+export const RANGE_MATRIX_PAINT_EVENT = 'range-matrix:paint' as const;
 
 export interface RangeMatrixOptions {
   /** Initial range weights (sparse map, defaults to empty). */
@@ -110,12 +117,18 @@ export interface RangeMatrixOptions {
   paintWeight?: number;
   /** Disable drag-painting in range mode (selection-only for Explorer view). */
   readOnly?: boolean;
+  /** Optional set of hand-class codes rendered with a lock badge. */
+  lockedHandClasses?: ReadonlySet<string>;
+  /** Enable painter mode (click/drag emits paint events instead of range edits). */
+  painterMode?: boolean;
   /** Called on every range edit. */
   onChange?: (detail: RangeMatrixChangeDetail) => void;
   /** Called when the selected hand class changes. */
   onSelect?: (detail: RangeMatrixSelectDetail) => void;
   /** Called on cell hover (mouseenter) and grid leave (null). */
   onHover?: (detail: RangeMatrixHoverDetail) => void;
+  /** Called when a cell is painted in painter mode. */
+  onPaintCell?: (detail: RangeMatrixPaintDetail) => void;
   /** Optional host to mount into immediately. */
   mount?: HTMLElement;
 }
@@ -133,6 +146,10 @@ export interface RangeMatrixController {
   setMode: (mode: RangeMatrixMode) => void;
   setWeights: (weights: RangeWeights) => void;
   setHeatData: (heatData: RangeMatrixHeatData | null) => void;
+  setLockedClasses: (locked: ReadonlySet<string> | null) => void;
+  getLockedClasses: () => ReadonlySet<string>;
+  setPainterMode: (enabled: boolean) => void;
+  getPainterMode: () => boolean;
   setWeight: (handClassCode: string, weight: number) => void;
   setPaintWeight: (weight: number) => void;
   clear: () => void;
@@ -185,6 +202,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   const legendElement = element.querySelector<HTMLElement>('[data-range-legend]');
   const modesElement = element.querySelector<HTMLElement>('[data-range-modes]');
   const readoutElement = element.querySelector<HTMLElement>('[data-range-readout]');
+  const painterToggleElement = element.querySelector<HTMLButtonElement>('[data-painter-toggle]');
   if (!gridElement || !legendElement || !modesElement || !readoutElement) {
     throw new Error('Range matrix template is missing required regions');
   }
@@ -196,6 +214,8 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   let mode: RangeMatrixMode = options.mode ?? 'range';
   let heatData: RangeMatrixHeatData = options.heatData ?? {};
   let paintWeight = clampWeight(options.paintWeight ?? 1);
+  let lockedHandClasses: ReadonlySet<string> = options.lockedHandClasses ?? new Set<string>();
+  let painterMode = options.painterMode ?? false;
   let selectedHandClass: string | null = null;
   let hoveredHandClass: string | null = null;
   let dragging = false;
@@ -253,6 +273,18 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     options.onHover?.(detail);
   };
 
+  const emitPaint = (handClass: string, weight: number): void => {
+    const detail: RangeMatrixPaintDetail = { handClass, weight, mode };
+    element.dispatchEvent(
+      new CustomEvent<RangeMatrixPaintDetail>(RANGE_MATRIX_PAINT_EVENT, {
+        detail,
+        bubbles: true,
+        composed: true,
+      }),
+    );
+    options.onPaintCell?.(detail);
+  };
+
   const buildGrid = (): void => {
     const parts: string[] = [];
     parts.push('<span class="range-matrix__corner" aria-hidden="true"></span>');
@@ -278,6 +310,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
             <span class="range-matrix__bars" aria-hidden="true"></span>
             <span class="range-matrix__ev" aria-hidden="true"><span class="range-matrix__ev-fill"></span></span>
             <span class="range-matrix__ev-label"></span>
+            <span class="range-matrix__lock" aria-hidden="true">\u{1F512}</span>
           </button>
         `);
       }
@@ -344,7 +377,10 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
 
     cell.classList.toggle('is-selected', selectedHandClass === handClass.code);
     cell.classList.toggle('is-dimmed', mode !== 'range' && weight <= 0 && !data);
+    const isLocked = lockedHandClasses.has(handClass.code);
+    cell.classList.toggle('is-locked', isLocked);
     cell.setAttribute('aria-pressed', selectedHandClass === handClass.code ? 'true' : 'false');
+    cell.dataset.locked = isLocked ? 'true' : 'false';
 
     const fill = cell.querySelector<HTMLElement>('.range-matrix__weight-fill');
     if (fill) fill.style.height = `${(weight * 100).toFixed(0)}%`;
@@ -413,6 +449,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
 
     // Compose an accessible label with weight and EV context.
     const labelParts = [handClass.code];
+    if (isLocked) labelParts.push('locked');
     if (weight > 0) labelParts.push(`weight ${formatWeight(weight)}`);
     if (ev !== undefined) labelParts.push(`EV ${formatEv(ev)}`);
     cell.setAttribute('aria-label', labelParts.join(', '));
@@ -452,6 +489,22 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   };
 
   const handlePointerDown = (event: PointerEvent): void => {
+    if (painterMode) {
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement | null;
+      const cell = target?.closest<HTMLButtonElement>('[data-hand-class]');
+      if (!cell) return;
+      const code = cell.dataset.handClass;
+      if (!code) return;
+      event.preventDefault();
+      dragging = true;
+      dragPainted = new Set();
+      dragErase = event.altKey;
+      dragPainted.add(code);
+      const nextWeight = dragErase ? 0 : paintWeight;
+      emitPaint(code, nextWeight);
+      return;
+    }
     if (mode !== 'range' || options.readOnly) return;
     const target = event.target as HTMLElement | null;
     const cell = target?.closest<HTMLButtonElement>('[data-hand-class]');
@@ -474,12 +527,19 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   };
 
   const handlePointerMove = (event: PointerEvent): void => {
-    if (!dragging || mode !== 'range') return;
+    if (!dragging) return;
     const target = event.target as HTMLElement | null;
     const cell = target?.closest<HTMLButtonElement>('[data-hand-class]');
     if (!cell) return;
     const code = cell.dataset.handClass;
     if (!code || dragPainted.has(code)) return;
+    if (painterMode) {
+      dragPainted.add(code);
+      const nextWeight = dragErase ? 0 : paintWeight;
+      emitPaint(code, nextWeight);
+      return;
+    }
+    if (mode !== 'range') return;
     dragPainted.add(code);
     const nextWeight = dragErase ? 0 : paintWeight;
     applyWeightToCell(code, nextWeight);
@@ -494,7 +554,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   };
 
   const handleGridClick = (event: MouseEvent): void => {
-    if (mode === 'range' && !options.readOnly) return;
+    if (!painterMode && mode === 'range' && !options.readOnly) return;
     const target = event.target as HTMLElement | null;
     const cell = target?.closest<HTMLButtonElement>('[data-hand-class]');
     if (!cell) return;
@@ -547,6 +607,31 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     render();
   };
 
+  const setLockedClasses = (locked: ReadonlySet<string> | null): void => {
+    lockedHandClasses = locked ?? new Set<string>();
+    render();
+  };
+
+  const getLockedClasses = (): ReadonlySet<string> => lockedHandClasses;
+
+  const applyPainterMode = (): void => {
+    element.classList.toggle('is-painter-mode', painterMode);
+    if (painterToggleElement) {
+      painterToggleElement.hidden = !options.onPaintCell && !options.painterMode;
+      painterToggleElement.classList.toggle('is-active', painterMode);
+      painterToggleElement.setAttribute('aria-pressed', painterMode ? 'true' : 'false');
+    }
+  };
+
+  const setPainterMode = (enabled: boolean): void => {
+    painterMode = Boolean(enabled);
+    applyPainterMode();
+  };
+
+  const handlePainterToggle = (): void => {
+    setPainterMode(!painterMode);
+  };
+
   const setWeight = (handClassCode: string, weight: number): void => {
     applyWeightToCell(handClassCode, clampWeight(weight));
     renderReadout();
@@ -564,8 +649,13 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     emitChange();
   };
 
+  const handleContextMenu = (event: MouseEvent): void => {
+    if (mode === 'range' || painterMode) event.preventDefault();
+  };
+
   buildModeButtons();
   buildGrid();
+  applyPainterMode();
   render();
 
   gridElement.addEventListener('pointerdown', handlePointerDown);
@@ -574,10 +664,9 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   gridElement.addEventListener('click', handleGridClick);
   gridElement.addEventListener('mouseover', handleGridMouseOver);
   gridElement.addEventListener('mouseleave', handleGridMouseLeave);
-  gridElement.addEventListener('contextmenu', (event) => {
-    if (mode === 'range') event.preventDefault();
-  });
+  gridElement.addEventListener('contextmenu', handleContextMenu);
   modesElement.addEventListener('click', handleModeClick);
+  painterToggleElement?.addEventListener('click', handlePainterToggle);
 
   if (options.mount) {
     options.mount.appendChild(element);
@@ -596,6 +685,10 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     setMode,
     setWeights,
     setHeatData,
+    setLockedClasses,
+    getLockedClasses,
+    setPainterMode,
+    getPainterMode: () => painterMode,
     setWeight,
     setPaintWeight,
     clear,
@@ -607,7 +700,9 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
       gridElement.removeEventListener('click', handleGridClick);
       gridElement.removeEventListener('mouseover', handleGridMouseOver);
       gridElement.removeEventListener('mouseleave', handleGridMouseLeave);
+      gridElement.removeEventListener('contextmenu', handleContextMenu);
       modesElement.removeEventListener('click', handleModeClick);
+      painterToggleElement?.removeEventListener('click', handlePainterToggle);
       element.remove();
     },
   };
