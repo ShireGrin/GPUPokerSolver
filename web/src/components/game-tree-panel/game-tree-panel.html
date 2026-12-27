@@ -1,0 +1,27 @@
+<section class="game-tree" data-game-tree>
+  <header class="game-tree__header">
+    <div class="game-tree__titles">
+      <h2 class="game-tree__title">Game Tree</h2>
+      <span class="game-tree__meta" data-tree-meta>No tree loaded</span>
+    </div>
+    <div class="game-tree__header-actions">
+      <button type="button" class="game-tree__tool" data-tree-expand-all>Expand</button>
+      <button type="button" class="game-tree__tool" data-tree-collapse-all>Collapse</button>
+    </div>
+  </header>
+
+  <div class="game-tree__runout" data-runout>
+    <label class="game-tree__runout-field">
+      <span class="game-tree__runout-label">Turn</span>
+      <select class="game-tree__select game-tree__select--turn" data-runout-turn aria-label="Turn card"></select>
+    </label>
+    <label class="game-tree__runout-field">
+      <span class="game-tree__runout-label">River</span>
+      <select class="game-tree__select game-tree__select--river" data-runout-river aria-label="River card"></select>
+    </label>
+  </div>
+
+  <div class="game-tree__body" data-tree-body role="tree" aria-label="Game tree">
+    <p class="game-tree__empty" data-tree-empty>Tree structure unavailable.</p>
+  </div>
+</section>
