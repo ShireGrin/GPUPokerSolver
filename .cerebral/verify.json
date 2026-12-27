@@ -11,7 +11,7 @@
       "name": "ci_scripts",
       "paths": ["ci/"],
       "commands": [
-        ["bash", "-lc", "bash -n ci/build.sh"]
+        ["bash", "-lc", "bash -n ci/build.sh && bash -n ci/deploy.sh"]
       ]
     },
     {

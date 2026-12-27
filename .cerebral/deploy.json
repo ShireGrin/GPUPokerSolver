@@ -3,5 +3,5 @@
   "host": "local-host",
   "path": "/home/shire/Programs/GPUPokerSolver",
   "branch": "master",
-  "script": "ci/build.sh"
+  "script": "ci/deploy.sh"
 }

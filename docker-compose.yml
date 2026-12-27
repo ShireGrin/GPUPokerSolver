@@ -13,5 +13,49 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
+  poker-companion:
+    build:
+      context: ./companion
+      dockerfile: Dockerfile
+    container_name: poker-companion
+    restart: unless-stopped
+    depends_on:
+      - postgres_db
+    env_file:
+      - .env
+    environment:
+      DB_SOLVER_HOST: postgres_db
+      DB_SOLVER_PORT: 5432
+      DB_PT4_HOST: ${DB_PT4_DOCKER_HOST:-host.docker.internal}
+      SOLVER_API_URL: ${SOLVER_DOCKER_URL:-http://host.docker.internal:8765}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:${COMPANION_PORT:-8766}:8766"
+    networks:
+      - default
+      - aicompany_default
+
+  poker-web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: poker-web
+    restart: unless-stopped
+    depends_on:
+      - poker-companion
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${POKER_WEB_PORT:-5174}:80"
+    networks:
+      - default
+      - aicompany_default
+
 volumes:
   pgdata:
+
+networks:
+  aicompany_default:
+    external: true
+    name: aicompany_default
