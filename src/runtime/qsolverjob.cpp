@@ -85,10 +85,21 @@ void QSolverJob::run()
             throw runtime_error("unsupported mission type");
         }
     }
-    catch (const runtime_error& error)
+    catch (const std::exception& error)
     {
-        qDebug().noquote() << tr("Encountering error:");//.toStdString() << endl;
-        qDebug().noquote() << error.what() << "\n";
+        // Never call exit() from this worker thread: propagate the message to the
+        // GUI thread via a queued signal so MainWindow can log it, re-enable the
+        // controls and show a non-crashing QMessageBox instead of tearing down Qt.
+        const QString message = QString::fromLocal8Bit(error.what());
+        qDebug().noquote() << tr("Encountering error:");
+        qDebug().noquote() << message << "\n";
+        emit solveFailed(message);
+    }
+    catch (...)
+    {
+        const QString message = tr("Unknown solver error (non-std::exception).");
+        qDebug().noquote() << message << "\n";
+        emit solveFailed(message);
     }
 }
 

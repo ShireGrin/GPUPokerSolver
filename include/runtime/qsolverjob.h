@@ -19,6 +19,11 @@ class QSolverJob : public QThread
 private:
     QSTextEdit * textEdit;
 public:
+    // Emitted (queued to the GUI thread) when a solver mission throws so
+    // MainWindow can log the error, re-enable controls and warn the user.
+signals:
+    void solveFailed(const QString& message);
+public:
     enum Mode{
         HOLDEM,
         SHORTDECK

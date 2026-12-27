@@ -97,6 +97,7 @@ MainWindow::MainWindow(QWidget *parent) :
 
     qSolverJob = new QSolverJob;
     connect(qSolverJob, &QThread::finished, this, &MainWindow::onSolverJobFinished);
+    connect(qSolverJob, &QSolverJob::solveFailed, this, &MainWindow::onSolveFailed, Qt::QueuedConnection);
     qSolverJob->setContext(this->getLogArea());
     qSolverJob->current_mission = QSolverJob::MissionType::LOADING;
     qSolverJob->start();
@@ -1054,6 +1055,21 @@ void MainWindow::onSolverJobFinished()
     }
 }
 
+void MainWindow::onSolveFailed(const QString& message)
+{
+    // Runs on the GUI thread via a queued connection from QSolverJob::run().
+    // Never tear down Qt from the worker thread: just log, re-enable controls
+    // and show a non-crashing warning dialog.
+    qDebug().noquote() << "Solver failed: " << message;
+    if (this->ui && this->ui->buttonSolve) {
+        this->ui->buttonSolve->setEnabled(true);
+    }
+    if (this->ui && this->ui->stopSolvingButton) {
+        this->ui->stopSolvingButton->setEnabled(false);
+    }
+    QMessageBox::warning(this, tr("Solver Error"), message);
+}
+
 void MainWindow::on_stopSolvingButton_clicked()
 {
     if(this->qSolverJob != NULL){
@@ -1397,6 +1413,7 @@ void MainWindow::on_loadSolveButton_clicked()
         this->qSolverJob->ps_holdem = old_holdem;
         this->qSolverJob->ps_shortdeck = old_shortdeck;
         connect(qSolverJob, &QThread::finished, this, &MainWindow::onSolverJobFinished);
+        connect(qSolverJob, &QSolverJob::solveFailed, this, &MainWindow::onSolveFailed, Qt::QueuedConnection);
         this->qSolverJob->setContext(this->getLogArea());
         
         this->qSolverJob->clearAllLocks();

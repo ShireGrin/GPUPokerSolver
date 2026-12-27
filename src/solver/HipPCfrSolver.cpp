@@ -60,8 +60,15 @@ HipPCfrSolver::HipPCfrSolver(
     // Prepare showdown indexes
     setupShowdowns();
 
-    // Allocate VRAM
-    allocateDeviceMemory();
+    // Allocate VRAM. If any allocation step throws (e.g. a VRAM guard in
+    // printExpectedVramUsage), release any partially allocated device/pinned
+    // memory before propagating so we never leak or double-free.
+    try {
+        allocateDeviceMemory();
+    } catch (...) {
+        freeDeviceMemory();
+        throw;
+    }
 }
 
 HipPCfrSolver::~HipPCfrSolver() {
@@ -1887,8 +1894,13 @@ void HipPCfrSolver::printExpectedVramUsage() {
     hipError_t hip_status = hipMemGetInfo(&free_byte, &total_byte);
 
     if (hipSuccess != hip_status) {
-        std::cerr << "Error: hipMemGetInfo fails, " << hipGetErrorString(hip_status);
-        exit(1);
+        throw std::runtime_error(
+            std::string("VRAM check failed: hipMemGetInfo() returned an error (") +
+            hipGetErrorString(hip_status) +
+            ") for the active GPU device. Cannot verify available VRAM for the " +
+            std::string(gpuPrecisionPresetName(precision_preset_)) +
+            " precision preset. Try lowering the precision (fp32 -> fp16/bf16/mixed_fp8), "
+            "reducing bet sizes, or enabling multi-GPU if more than one GPU is present.");
     }
     
     double free_gb = static_cast<double>(free_byte) / (1024.0 * 1024.0 * 1024.0);
@@ -1903,9 +1915,18 @@ void HipPCfrSolver::printExpectedVramUsage() {
                                << " GB); checking per-device slices instead.";
         }
     } else if (total_gb > threshold_gb) {
-        std::cerr << "CRITICAL WARNING: Expected VRAM allocation exceeds a safe operating threshold (95% of free VRAM)!\n";
-        std::cerr << "Required: " << total_gb << " GB, Available Cap: " << threshold_gb << " GB\n\n";
-        exit(-1);
+        char buf[1024];
+        snprintf(buf, sizeof(buf),
+            "GPU VRAM overflow: device %d requires %.2f GB but only %.2f GB is available "
+            "(95%% free-VRAM cap of %.2f GB free). Current precision preset: %s. "
+            "To fit: lower the precision (fp32 -> fp16/bf16/mixed_fp8), "
+            "%s, or reduce bet sizes.",
+            device_buffers.empty() ? 0 : device_buffers[0].device_id,
+            total_gb, threshold_gb, free_gb,
+            gpuPrecisionPresetName(precision_preset_),
+            (active_device_count > 1 ? "rebalance across the active GPUs"
+                                     : "enable multi-GPU (more than one GPU detected)"));
+        throw std::runtime_error(buf);
     }
 
     // M3: per-device slice VRAM prediction when multi-device is active.
@@ -1945,14 +1966,25 @@ void HipPCfrSolver::printExpectedVramUsage() {
                                << "free=" << QString::number(dev_free_gib, 'f', 2) << "GiB"
                                << "cap95=" << QString::number(dev_cap, 'f', 2) << "GiB";
             if (st != hipSuccess) {
-                std::cerr << "Error: hipMemGetInfo fails on device " << dev.device_id << ", " << hipGetErrorString(st);
-                exit(1);
+                throw std::runtime_error(
+                    std::string("VRAM check failed: hipMemGetInfo() returned an error (") +
+                    hipGetErrorString(st) + ") on GPU device " +
+                    std::to_string(dev.device_id) + " (multi-GPU mode). "
+                    "Current precision preset: " +
+                    std::string(gpuPrecisionPresetName(precision_preset_)) +
+                    ". Try lowering the precision (fp32 -> fp16/bf16/mixed_fp8) or reducing bet sizes.");
             }
             if (slice_gib > dev_cap) {
-                std::cerr << "CRITICAL WARNING: device " << dev.device_id
-                          << " estimated slice exceeds 95% of its free VRAM!\n";
-                std::cerr << "Required: " << slice_gib << " GB, Available Cap: " << dev_cap << " GB\n\n";
-                exit(-1);
+                char buf[1024];
+                snprintf(buf, sizeof(buf),
+                    "GPU VRAM overflow: device %d estimated slice requires %.2f GB but only "
+                    "%.2f GB is available (95%% free-VRAM cap of %.2f GB free). "
+                    "Current precision preset: %s. To fit: lower the precision "
+                    "(fp32 -> fp16/bf16/mixed_fp8), rebalance across the active GPUs, "
+                    "or reduce bet sizes.",
+                    dev.device_id, slice_gib, dev_cap, dev_free_gib,
+                    gpuPrecisionPresetName(precision_preset_));
+                throw std::runtime_error(buf);
             }
         }
         qDebug().noquote() << "==================================================\n";
