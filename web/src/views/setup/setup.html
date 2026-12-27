@@ -73,16 +73,28 @@
     <div class="setup-column setup-column--right">
       <section class="setup-card setup-card--sizing">
         <div class="setup-card__head">
-          <h2>Bet / Raise Sizes</h2>
-          <span class="setup-chip" data-sizing-summary>Flop · Turn · River</span>
+          <h2>Bet / Raise / Donk Sizes</h2>
+          <div class="sizing-head__actions">
+            <button type="button" class="btn btn--ghost btn--small" data-copy-ip-oop>Copy IP → OOP</button>
+            <span class="setup-chip" data-sizing-summary>Flop · Turn · River</span>
+          </div>
         </div>
 
         <div class="sizing-street" data-street="flop">
           <div class="sizing-street__head"><strong>Flop</strong></div>
           <div class="sizing-row">
             <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="flop" placeholder="33, 75, 125" /></label>
-            <label class="sizing-input"><span>OOP</span><input class="input" type="text" data-size="flop:oop" placeholder="33, 75" /></label>
-            <label class="sizing-input"><span>IP</span><input class="input" type="text" data-size="flop:ip" placeholder="33, 75" /></label>
+            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="flop:oop:bet" placeholder="33, 75" /></label>
+            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="flop:ip:bet" placeholder="33, 75" /></label>
+          </div>
+          <div class="sizing-row">
+            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="flop:oop:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="flop:ip:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="flop:oop:donk" placeholder="33, 75" /></label>
+          </div>
+          <div class="sizing-allin-row">
+            <label class="sizing-allin"><span>OOP All-in</span><input type="checkbox" data-allin="flop:oop" /></label>
+            <label class="sizing-allin"><span>IP All-in</span><input type="checkbox" data-allin="flop:ip" /></label>
           </div>
         </div>
 
@@ -90,8 +102,17 @@
           <div class="sizing-street__head"><strong>Turn</strong></div>
           <div class="sizing-row">
             <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="turn" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>OOP</span><input class="input" type="text" data-size="turn:oop" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>IP</span><input class="input" type="text" data-size="turn:ip" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="turn:oop:bet" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="turn:ip:bet" placeholder="50, 100" /></label>
+          </div>
+          <div class="sizing-row">
+            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="turn:oop:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="turn:ip:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="turn:oop:donk" placeholder="33, 75" /></label>
+          </div>
+          <div class="sizing-allin-row">
+            <label class="sizing-allin"><span>OOP All-in</span><input type="checkbox" data-allin="turn:oop" /></label>
+            <label class="sizing-allin"><span>IP All-in</span><input type="checkbox" data-allin="turn:ip" /></label>
           </div>
         </div>
 
@@ -99,8 +120,17 @@
           <div class="sizing-street__head"><strong>River</strong></div>
           <div class="sizing-row">
             <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="river" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>OOP</span><input class="input" type="text" data-size="river:oop" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>IP</span><input class="input" type="text" data-size="river:ip" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="river:oop:bet" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="river:ip:bet" placeholder="50, 100" /></label>
+          </div>
+          <div class="sizing-row">
+            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="river:oop:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="river:ip:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="river:oop:donk" placeholder="33, 75" /></label>
+          </div>
+          <div class="sizing-allin-row">
+            <label class="sizing-allin"><span>OOP All-in</span><input type="checkbox" data-allin="river:oop" /></label>
+            <label class="sizing-allin"><span>IP All-in</span><input type="checkbox" data-allin="river:ip" /></label>
           </div>
         </div>
       </section>

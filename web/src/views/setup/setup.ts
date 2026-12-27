@@ -8,13 +8,21 @@ import './setup.css';
 
 type Role = 'ip' | 'oop';
 type Street = 'flop' | 'turn' | 'river';
+type SizingKind = 'bet' | 'raise' | 'donk';
+
+interface StreetSizing {
+  bet: number[];
+  raise: number[];
+  donk: number[];
+  allin: boolean;
+}
 
 interface SetupState {
   pot: number;
   effectiveStack: number;
   raiseLimit: number;
   allInThreshold: number;
-  sizes: Record<Street, Record<Role, number[]>>;
+  sizes: Record<Street, Record<Role, StreetSizing>>;
   engine: SolverEngine;
   precision: SolverPrecision;
   gpuMode: GpuMode;
@@ -29,15 +37,25 @@ interface SetupState {
 }
 
 const STREETS: Street[] = ['flop', 'turn', 'river'];
+const SIZING_KINDS: SizingKind[] = ['bet', 'raise', 'donk'];
 const DEFAULT_STATE: SetupState = {
   pot: 100,
   effectiveStack: 100,
   raiseLimit: 3,
   allInThreshold: 0.67,
   sizes: {
-    flop: { oop: [33, 75], ip: [33, 75] },
-    turn: { oop: [50, 100], ip: [50, 100] },
-    river: { oop: [50, 100], ip: [50, 100] },
+    flop: {
+      oop: { bet: [33, 75], raise: [75, 125], donk: [33, 75], allin: true },
+      ip: { bet: [33, 75], raise: [75, 125], donk: [], allin: true },
+    },
+    turn: {
+      oop: { bet: [50, 100], raise: [75, 125], donk: [50, 100], allin: true },
+      ip: { bet: [50, 100], raise: [75, 125], donk: [], allin: true },
+    },
+    river: {
+      oop: { bet: [50, 100], raise: [75, 125], donk: [50, 100], allin: true },
+      ip: { bet: [50, 100], raise: [75, 125], donk: [], allin: true },
+    },
   },
   engine: 'gpu_hip',
   precision: 'bf16',
@@ -61,6 +79,23 @@ function parseSizes(raw: string): number[] {
 
 function formatSizes(sizes: number[]): string {
   return sizes.join(', ');
+}
+
+function cloneSizing(sizing: StreetSizing): StreetSizing {
+  return {
+    bet: [...sizing.bet],
+    raise: [...sizing.raise],
+    donk: [...sizing.donk],
+    allin: sizing.allin,
+  };
+}
+
+function cloneSizes(sizes: Record<Street, Record<Role, StreetSizing>>): Record<Street, Record<Role, StreetSizing>> {
+  return {
+    flop: { oop: cloneSizing(sizes.flop.oop), ip: cloneSizing(sizes.flop.ip) },
+    turn: { oop: cloneSizing(sizes.turn.oop), ip: cloneSizing(sizes.turn.ip) },
+    river: { oop: cloneSizing(sizes.river.oop), ip: cloneSizing(sizes.river.ip) },
+  };
 }
 
 function boardString(picker: BoardPickerController): string {
@@ -88,11 +123,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
 
   const state: SetupState = {
     ...DEFAULT_STATE,
-    sizes: {
-      flop: { oop: [...DEFAULT_STATE.sizes.flop.oop], ip: [...DEFAULT_STATE.sizes.flop.ip] },
-      turn: { oop: [...DEFAULT_STATE.sizes.turn.oop], ip: [...DEFAULT_STATE.sizes.turn.ip] },
-      river: { oop: [...DEFAULT_STATE.sizes.river.oop], ip: [...DEFAULT_STATE.sizes.river.ip] },
-    },
+    sizes: cloneSizes(DEFAULT_STATE.sizes),
   };
 
   const client = options.client ?? new SolverClient();
@@ -173,11 +204,15 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   const renderSizes = (): void => {
     for (const street of STREETS) {
       const quick = element.querySelector<HTMLInputElement>(`[data-quick="${street}"]`);
-      const oop = element.querySelector<HTMLInputElement>(`[data-size="${street}:oop"]`);
-      const ip = element.querySelector<HTMLInputElement>(`[data-size="${street}:ip"]`);
-      if (quick) quick.value = formatSizes(state.sizes[street].oop);
-      if (oop) oop.value = formatSizes(state.sizes[street].oop);
-      if (ip) ip.value = formatSizes(state.sizes[street].ip);
+      if (quick) quick.value = formatSizes(state.sizes[street].oop.bet);
+      for (const role of ['oop', 'ip'] as Role[]) {
+        for (const kind of SIZING_KINDS) {
+          const input = element.querySelector<HTMLInputElement>(`[data-size="${street}:${role}:${kind}"]`);
+          if (input) input.value = formatSizes(state.sizes[street][role][kind]);
+        }
+        const allin = element.querySelector<HTMLInputElement>(`[data-allin="${street}:${role}"]`);
+        if (allin) allin.checked = state.sizes[street][role].allin;
+      }
     }
   };
 
@@ -232,8 +267,20 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     const oopCfg: PlayerStreetConfig = {};
     const ipCfg: PlayerStreetConfig = {};
     for (const street of STREETS) {
-      const oopStreet: StreetCfg = { bet: state.sizes[street].oop, raise: state.sizes[street].oop, allin: true };
-      const ipStreet: StreetCfg = { bet: state.sizes[street].ip, raise: state.sizes[street].ip, allin: true };
+      const oopSizing = state.sizes[street].oop;
+      const ipSizing = state.sizes[street].ip;
+      const oopStreet: StreetCfg = {
+        bet: [...oopSizing.bet],
+        raise: [...oopSizing.raise],
+        donk: [...oopSizing.donk],
+        allin: oopSizing.allin,
+      };
+      const ipStreet: StreetCfg = {
+        bet: [...ipSizing.bet],
+        raise: [...ipSizing.raise],
+        donk: [...ipSizing.donk],
+        allin: ipSizing.allin,
+      };
       oopCfg[street] = oopStreet;
       ipCfg[street] = ipStreet;
     }
@@ -349,6 +396,13 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       modal.open(role);
       return;
     }
+    if (target.closest('[data-copy-ip-oop]')) {
+      for (const street of STREETS) {
+        state.sizes[street].oop = cloneSizing(state.sizes[street].ip);
+      }
+      renderSizes();
+      return;
+    }
     if (target.closest('[data-action="build"]')) { void runBuild(); return; }
     if (target.closest('[data-action="estimate"]')) { void runEstimate(); return; }
     if (target.closest('[data-action="start"]')) { void runStart(); return; }
@@ -381,16 +435,19 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     if (target.dataset.quick) {
       const street = target.dataset.quick as Street;
       const sizes = parseSizes(target.value);
-      state.sizes[street].oop = [...sizes];
-      state.sizes[street].ip = [...sizes];
-      const oop = element.querySelector<HTMLInputElement>(`[data-size="${street}:oop"]`);
-      const ip = element.querySelector<HTMLInputElement>(`[data-size="${street}:ip"]`);
-      if (oop) oop.value = formatSizes(sizes);
-      if (ip) ip.value = formatSizes(sizes);
+      for (const role of ['oop', 'ip'] as Role[]) {
+        state.sizes[street][role].bet = [...sizes];
+        const betInput = element.querySelector<HTMLInputElement>(`[data-size="${street}:${role}:bet"]`);
+        if (betInput) betInput.value = formatSizes(sizes);
+      }
     }
     if (target.dataset.size) {
-      const [street, role] = target.dataset.size.split(':') as [Street, Role];
-      state.sizes[street][role] = parseSizes(target.value);
+      const [street, role, kind] = target.dataset.size.split(':') as [Street, Role, SizingKind];
+      state.sizes[street][role][kind] = parseSizes(target.value);
+    }
+    if (target.dataset.allin && target instanceof HTMLInputElement) {
+      const [street, role] = target.dataset.allin.split(':') as [Street, Role];
+      state.sizes[street][role].allin = target.checked;
     }
   };
 
@@ -408,8 +465,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       for (const street of STREETS) {
         const sizes = spot.bet_sizes[street];
         if (sizes && sizes.length > 0) {
-          state.sizes[street].oop = [...sizes];
-          state.sizes[street].ip = [...sizes];
+          for (const role of ['oop', 'ip'] as Role[]) {
+            state.sizes[street][role].bet = [...sizes];
+          }
         }
       }
     }
