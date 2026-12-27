@@ -1827,6 +1827,65 @@ void HipPCfrSolver::logDetectedGpuDevices() {
     }
 }
 
+HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVram() const {
+    GpuVramEstimate est;
+    int total_node_data_size = (int)(ranges[0].size() + ranges[1].size());
+    int max_level_size = 0;
+    for (const auto& pair : h_levels) {
+        if (pair.second > max_level_size) max_level_size = pair.second;
+    }
+
+    est.states_bytes = h_states.size() * sizeof(GpuState);
+    est.regrets_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)total_trainable_size);
+    est.cum_strategies_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
+    est.locked_bytes = (size_t)total_trainable_size * sizeof(uint8_t);
+    est.reach_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size) * 2
+        + gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
+    est.utilities_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size) * 2;
+    est.leaf_utilities_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)total_leaf_nodes * (size_t)total_node_data_size);
+    est.showdown_bytes = h_showdowns.size() * sizeof(ShowdownPrecalc)
+        + h_showdown_combs.size() * sizeof(GpuShowdownComb);
+    est.map_bytes = (size_t)total_node_data_size * (sizeof(GpuRangeCard) + sizeof(int));
+    est.total_bytes = est.states_bytes + est.regrets_bytes + est.cum_strategies_bytes + est.locked_bytes
+        + est.reach_bytes + est.utilities_bytes + est.leaf_utilities_bytes
+        + est.showdown_bytes + est.map_bytes;
+
+    est.active_device_count = std::max(1, active_device_count);
+    if (est.active_device_count > 1) {
+        est.per_device_bytes.reserve(est.active_device_count);
+        for (int d = 0; d < est.active_device_count; ++d) {
+            size_t slice_bytes;
+            if (d < (int)device_buffers.size()) {
+                const DeviceBuffers& dev = device_buffers[d];
+                size_t local_train_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)std::max(1, dev.local_trainable_size));
+                size_t local_cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)std::max(1, dev.local_trainable_size));
+                size_t local_locked_bytes = (size_t)std::max(1, (dev.local_trainable_size + 7) / 8);
+                size_t reach_bytes = gpuBufferBytes(precision_.reach, (size_t)std::max(1, dev.local_max_level_size) * (size_t)total_node_data_size);
+                size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)std::max(1, dev.local_max_level_size) * (size_t)total_node_data_size);
+                size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, dev.local_leaf_count) * (size_t)total_node_data_size);
+                slice_bytes = (size_t)std::max(1, dev.local_state_count) * sizeof(GpuState)
+                    + local_train_bytes + local_cum_bytes + local_locked_bytes
+                    + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
+                    + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
+                    + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
+                    + h_showdown_combs.size() * sizeof(GpuShowdownComb)
+                    + (size_t)total_node_data_size * sizeof(GpuRangeCard)
+                    + (size_t)total_node_data_size * sizeof(int)
+                    + 2 * h_levels.size() * sizeof(int)
+                    + 2 * sizeof(float);
+            } else {
+                slice_bytes = est.total_bytes / (size_t)est.active_device_count;
+            }
+            est.per_device_bytes.push_back(slice_bytes);
+            est.combined_demand_bytes += slice_bytes;
+        }
+    } else {
+        est.per_device_bytes.push_back(est.total_bytes);
+        est.combined_demand_bytes = est.total_bytes;
+    }
+    return est;
+}
+
 void HipPCfrSolver::printExpectedVramUsage() {
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
