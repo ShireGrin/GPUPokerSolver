@@ -160,6 +160,7 @@ SOURCES += \
     src/trainable/DiscountedCfrTrainableSF.cpp \
     src/trainable/Trainable.cpp \
     src/runtime/qsolverjob.cpp \
+    src/server/SolverHttpServer.cpp \
     src/ui/qstextedit.cpp \
     src/ui/strategyexplorer.cpp \
     src/ui/qstreeview.cpp \
@@ -213,6 +214,7 @@ HEADERS += \
     include/solver/BestResponse.h \
     include/solver/CfrSolver.h \
     include/solver/GpuTypes.h \
+    include/server/SolverHttpServer.h \
     include/tools/argparse.hpp \
     include/tools/CommandLineTool.h \
     include/tools/utils.h \
