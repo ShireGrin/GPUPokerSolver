@@ -21,6 +21,15 @@
       "commands": [["bash", "-c", "JOBS=${JOBS:-4} bash ci/build.sh"]]
     }
   ],
+  "metrics": [
+    {
+      "name": "precision_benchmark",
+      "paths": ["src/solver/", "include/solver/", "scripts/bench_precision.py"],
+      "cwd": ".",
+      "command": ["python3", "scripts/bench_precision.py", "--json"],
+      "timeout_seconds": 1800
+    }
+  ],
   "language": "cpp",
   "timeout_min": 45,
   "stages": {
