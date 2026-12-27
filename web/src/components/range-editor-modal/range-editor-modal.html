@@ -1,0 +1,57 @@
+<div class="range-editor-modal" data-range-editor-modal role="dialog" aria-modal="true" aria-labelledby="range-editor-title" hidden>
+  <div class="range-editor-modal__backdrop" data-modal-backdrop></div>
+  <div class="range-editor-modal__dialog" data-modal-dialog>
+    <header class="range-editor-modal__header">
+      <div>
+        <h2 id="range-editor-title" class="range-editor-modal__title">Range Editor</h2>
+        <p class="range-editor-modal__subtitle">Edit IP / OOP preflop ranges with drag-painting, presets, and TexasSolver text sync.</p>
+      </div>
+      <button type="button" class="btn btn--ghost range-editor-modal__close" data-modal-close aria-label="Close range editor">✕</button>
+    </header>
+
+    <div class="range-editor-modal__tabs" role="tablist" aria-label="Range position">
+      <button type="button" class="range-editor-modal__tab" data-range-tab="ip" role="tab" aria-selected="true">IP Range</button>
+      <button type="button" class="range-editor-modal__tab" data-range-tab="oop" role="tab" aria-selected="false">OOP Range</button>
+      <span class="range-editor-modal__combo-badge" data-combo-badge role="status" aria-live="polite">0.0 combos · 0.0%</span>
+    </div>
+
+    <div class="range-editor-modal__body">
+      <section class="range-editor-modal__matrix-pane" data-matrix-host aria-label="Range matrix"></section>
+
+      <aside class="range-editor-modal__side">
+        <section class="range-editor-modal__section">
+          <h3 class="range-editor-modal__section-title">Paint weight</h3>
+          <div class="range-editor-modal__slider-row">
+            <input type="range" class="range-editor-modal__slider" data-weight-slider min="0" max="100" step="5" value="100" aria-label="Paint weight percentage" />
+            <output class="range-editor-modal__slider-value" data-weight-slider-value>100%</output>
+          </div>
+          <p class="range-editor-modal__hint">Click or drag across cells to paint. Right-click or drag over a fully-weighted cell to erase.</p>
+        </section>
+
+        <section class="range-editor-modal__section">
+          <h3 class="range-editor-modal__section-title">Tournament presets</h3>
+          <div class="range-editor-modal__presets" data-preset-list role="group" aria-label="Tournament presets"></div>
+        </section>
+
+        <section class="range-editor-modal__section">
+          <div class="range-editor-modal__section-head">
+            <h3 class="range-editor-modal__section-title">TexasSolver text</h3>
+            <span class="range-editor-modal__sync-state" data-sync-state>Synced</span>
+          </div>
+          <textarea class="input range-editor-modal__textarea" data-solver-text rows="5" spellcheck="false" aria-label="TexasSolver range text"></textarea>
+          <div class="range-editor-modal__text-actions">
+            <button type="button" class="btn" data-apply-text>Apply text</button>
+            <button type="button" class="btn btn--ghost" data-copy-text>Copy</button>
+          </div>
+          <p class="range-editor-modal__error" data-text-error role="alert" hidden></p>
+        </section>
+
+        <section class="range-editor-modal__section range-editor-modal__section--actions">
+          <button type="button" class="btn btn--danger" data-clear-range>Clear</button>
+          <button type="button" class="btn" data-cancel>Cancel</button>
+          <button type="button" class="btn btn--primary" data-save>Save range</button>
+        </section>
+      </aside>
+    </div>
+  </div>
+</div>
