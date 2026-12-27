@@ -108,9 +108,9 @@ inline uint8_t gpuFloatToFp8E5M2Bits(float value) {
     // [-14, +15] (biased 1..30); the finite max is 57344 = 1.75 * 2^15.
     const int32_t unbiased = static_cast<int32_t>(exp) - 127;
 
-    // Overflow clamp to the finite max.
+    // Overflow clamp to the finite max (57344 = 1.75 * 2^15).
     if (unbiased > 15 || (unbiased == 15 && mant > 0x600000u)) {
-        return static_cast<uint8_t>((sign << 7) | 0x7Cu);
+        return static_cast<uint8_t>((sign << 7) | 0x7Bu);
     }
 
     if (unbiased >= -14) {
@@ -126,7 +126,7 @@ inline uint8_t gpuFloatToFp8E5M2Bits(float value) {
                 m2 = 0u;
                 uint32_t e_inc = e5 + 1u;
                 if (e_inc >= 31u) {  // rounded up into inf -> clamp to finite max
-                    return static_cast<uint8_t>((sign << 7) | 0x7Cu);
+                    return static_cast<uint8_t>((sign << 7) | 0x7Bu);
                 }
                 return static_cast<uint8_t>((sign << 7) | (e_inc << 2) | m2);
             }

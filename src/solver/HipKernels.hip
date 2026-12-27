@@ -132,7 +132,7 @@ struct GpuFmtTag<GPU_STORAGE_FP8_E5M2> {
             const int32_t unbiased = (int32_t)exp - 127;
             if (unbiased > 15 || (unbiased == 15 && mant > 0x600000u)) {
                 // Overflow: clamp to the finite max (57344 = 1.75 * 2^15).
-                out = (uint8_t)((sign << 7) | 0x7Cu);
+                out = (uint8_t)((sign << 7) | 0x7Bu);
             } else if (unbiased >= -14) {
                 const uint32_t e5 = (uint32_t)(unbiased + 15);
                 uint32_t m2 = (mant >> 21) & 0x3u;
@@ -144,7 +144,7 @@ struct GpuFmtTag<GPU_STORAGE_FP8_E5M2> {
                         m2 = 0u;
                         uint32_t e_inc = e5 + 1u;
                         if (e_inc >= 31u) {  // rounded into inf -> clamp to finite max
-                            out = (uint8_t)((sign << 7) | 0x7Cu);
+                            out = (uint8_t)((sign << 7) | 0x7Bu);
                             ((uint8_t*)base)[idx] = out;
                             return;
                         }
