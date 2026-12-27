@@ -297,8 +297,14 @@ def hand_detail(
         except Exception as exc:  # noqa: BLE001
             logger.debug("villain cluster range unavailable: %s", exc)
 
+    # Match Qt's PT4ImportDialog (src/ui/pt4importdialog.cpp): normalize solver
+    # pot/stack into Big Blinds when amt_bb is known so MTT chip scales (e.g.
+    # 19,200 / 8,702) display cleanly in BB and stay well inside FP16/FP8 range.
+    solver_pot = round(pot / bb, 2) if bb > 0 else pot
+    solver_stack = round(stack / bb, 2) if bb > 0 else stack
+
     base_oop, base_ip = baseline_gto_ranges()
-    gto_payload = build_solver_payload(board, pot, stack, base_oop, base_ip, street)
+    gto_payload = build_solver_payload(board, solver_pot, solver_stack, base_oop, base_ip, street)
 
     if cluster_range:
         # Apply villain's cluster range only to villain's side (OOP if hero is IP, IP if hero is OOP).
@@ -308,7 +314,7 @@ def hand_detail(
     else:
         villain_oop, villain_ip = base_oop, base_ip
         villain_source = "fallback"
-    villain_payload = build_solver_payload(board, pot, stack, villain_oop, villain_ip, street)
+    villain_payload = build_solver_payload(board, solver_pot, solver_stack, villain_oop, villain_ip, street)
 
     detail = _serialise_row(row)
     detail.update(

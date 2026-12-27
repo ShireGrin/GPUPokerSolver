@@ -632,6 +632,7 @@ __global__ void backward_pass_kernel(
 
             if (unpack_player(state.packed) == 0) { // Update Regrets for P0
                 if (!is_locked(locked, offset + t)) {
+                    // Pass 1: update and store all action regrets before reading the new strategy.
                     for (int a = 0; a < action_count; ++a) {
                         int child_idx = state.child_start_idx + a;
 
@@ -656,19 +657,20 @@ __global__ void backward_pass_kernel(
                         }
 
                         GpuFmtTag<RegFmt>::store(regrets, idx, r_plus_val);
+                    }
 
-                        // DCFR: damp and accumulate average strategy
+                    // Pass 2: compute post-update positive-regret sum once, then accumulate average strategy.
+                    float r_sum = 0.0f;
+                    for (int a = 0; a < action_count; ++a) {
+                        float r = GpuFmtTag<RegFmt>::load(regrets, offset + a * range1_size + t);
+                        if (r > 0.0f) r_sum += r;
+                    }
+                    for (int a = 0; a < action_count; ++a) {
+                        int idx = offset + a * range1_size + t;
+                        float r = GpuFmtTag<RegFmt>::load(regrets, idx);
+                        float strat = (r_sum > 0.0f) ? ((r > 0.0f) ? (r / r_sum) : 0.0f) : (1.0f / (float)action_count);
                         float cum_strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
-
-                        float strat;
-                        if (is_locked(locked, offset + t)) {
-                            strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
-                        } else {
-                            strat = compute_strategy_prob<RegFmt>(regrets, offset, range1_size, t, action_count, a);
-                        }
-
                         cum_strat = cum_strat * 0.9f + strat * strategy_coef; // theta = 0.9
-
                         GpuFmtTag<CumFmt>::store(cum_strategies, idx, cum_strat);
                     }
                 }
@@ -707,6 +709,7 @@ __global__ void backward_pass_kernel(
 
             if (unpack_player(state.packed) == 1) { // Update Regrets for P1
                 if (!is_locked(locked, offset + t)) {
+                    // Pass 1: update and store all action regrets before reading the new strategy.
                     for (int a = 0; a < action_count; ++a) {
                         int child_idx = state.child_start_idx + a;
 
@@ -731,19 +734,20 @@ __global__ void backward_pass_kernel(
                         }
 
                         GpuFmtTag<RegFmt>::store(regrets, idx, r_plus_val);
+                    }
 
-                        // DCFR: damp and accumulate average strategy
+                    // Pass 2: compute post-update positive-regret sum once, then accumulate average strategy.
+                    float r_sum = 0.0f;
+                    for (int a = 0; a < action_count; ++a) {
+                        float r = GpuFmtTag<RegFmt>::load(regrets, offset + a * range2_size + t);
+                        if (r > 0.0f) r_sum += r;
+                    }
+                    for (int a = 0; a < action_count; ++a) {
+                        int idx = offset + a * range2_size + t;
+                        float r = GpuFmtTag<RegFmt>::load(regrets, idx);
+                        float strat = (r_sum > 0.0f) ? ((r > 0.0f) ? (r / r_sum) : 0.0f) : (1.0f / (float)action_count);
                         float cum_strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
-
-                        float strat;
-                        if (is_locked(locked, offset + t)) {
-                            strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
-                        } else {
-                            strat = compute_strategy_prob<RegFmt>(regrets, offset, range2_size, t, action_count, a);
-                        }
-
                         cum_strat = cum_strat * 0.9f + strat * strategy_coef; // theta = 0.9
-
                         GpuFmtTag<CumFmt>::store(cum_strategies, idx, cum_strat);
                     }
                 }

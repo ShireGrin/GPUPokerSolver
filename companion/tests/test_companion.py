@@ -190,8 +190,14 @@ def test_hand_detail_dual_payloads(monkeypatch):
     assert body["villain_range_source"] == "cluster"
     assert body["history"] == "hand history text"
     assert "gto_solver_payload" in body and "villain_solver_payload" in body
-    assert body["gto_solver_payload"]["range_ip"] != body["villain_solver_payload"]["range_ip"]
-    assert body["villain_solver_payload"]["range_ip"] == "AA:1,KK:1"
+    # Pot/stack in solver payloads are normalized to Big Blinds (5.0 / 0.5 = 10 BB, 10.0 / 0.5 = 20 BB)
+    assert body["gto_solver_payload"]["pot"] == pytest.approx(10.0)
+    assert body["gto_solver_payload"]["effective_stack"] == pytest.approx(20.0)
+    assert body["villain_solver_payload"]["pot"] == pytest.approx(10.0)
+    assert body["villain_solver_payload"]["effective_stack"] == pytest.approx(20.0)
+    # Hero is IP (flg_f_has_position=True), so villain's cluster range applies to OOP
+    assert body["gto_solver_payload"]["range_oop"] != body["villain_solver_payload"]["range_oop"]
+    assert body["villain_solver_payload"]["range_oop"] == "AA:1,KK:1"
 
 
 def test_tourney_leaks_endpoint(monkeypatch):
