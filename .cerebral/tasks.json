@@ -21,6 +21,27 @@
       "cwd": ".",
       "command": ["bash", "ci/build.sh"],
       "mutates_worktree": true
+    },
+    {
+      "id": "web_build",
+      "description": "Install web dependencies and build the Vite/TypeScript UI bundle.",
+      "cwd": "web",
+      "command": ["npm", "run", "build"],
+      "mutates_worktree": true
+    },
+    {
+      "id": "server_smoke",
+      "description": "Run the HTTP server smoke test against the built engine using CPU PCFR.",
+      "cwd": ".",
+      "command": ["python3", "scripts/test_server.py", "--engine", "cpu_pcfr", "--iterations", "10"],
+      "mutates_worktree": false
+    },
+    {
+      "id": "turn_chunking_test",
+      "description": "Run the turn-chunking regression test script.",
+      "cwd": ".",
+      "command": ["python3", "scripts/test_turn_chunking.py"],
+      "mutates_worktree": false
     }
   ]
 }
