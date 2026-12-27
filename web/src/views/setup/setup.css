@@ -334,6 +334,19 @@
 .progress-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Solver log and saved solves mounts */
+.setup-log-host,
+.setup-saved-host {
+  min-width: 0;
+}
+
+.setup-card--log .solver-log,
+.setup-card--saved .saved-solves {
+  width: 100%;
 }
 
 /* Modal host */

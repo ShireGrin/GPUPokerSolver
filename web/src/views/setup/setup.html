@@ -237,8 +237,23 @@
           <p class="setup-muted" data-progress-text>No active solve.</p>
         </div>
         <div class="progress-actions">
+          <button type="button" class="btn" data-action="save-solve" disabled>Save Solve</button>
           <button type="button" class="btn btn--primary" data-explore-strategy disabled>Explore Strategy →</button>
         </div>
+      </section>
+
+      <section class="setup-card setup-card--log">
+        <div class="setup-card__head">
+          <h2>Solver Log</h2>
+        </div>
+        <div class="setup-log-host" data-solver-log-host></div>
+      </section>
+
+      <section class="setup-card setup-card--saved">
+        <div class="setup-card__head">
+          <h2>Saved Solves</h2>
+        </div>
+        <div class="setup-saved-host" data-saved-solves-host></div>
       </section>
     </div>
   </div>

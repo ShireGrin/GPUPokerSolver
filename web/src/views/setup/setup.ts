@@ -1,8 +1,11 @@
 import { SolverApiError, SolverClient, type GpuEstimateResponse, type GpuMode, type SolverEngine, type SolverPrecision, type TreeEstimateResponse, type PlayerStreetConfig, type StreetCfg } from '../../api/solverClient';
 import { BB_DEFEND_VS_BTN_PRESET, BTN_OPEN_45_PRESET, countRangeCombos, tryParseRangeText, type RangeWeights } from '../../lib/ranges';
 import { sharedSolverTelemetry, type SolverTelemetrySnapshot } from '../../lib/useSolverTelemetry';
+import { CompanionClient } from '../../api/companionClient';
 import { createBoardPicker, type BoardPickerController } from '../../components/board-picker/board-picker';
 import { createRangeEditorModal } from '../../components/range-editor-modal/range-editor-modal';
+import { createSolverLogDrawer } from '../../components/solver-log-drawer/solver-log-drawer';
+import { createSavedSolvesPanel } from '../../components/saved-solves-panel/saved-solves-panel';
 import templateHtml from './setup.html?raw';
 import './setup.css';
 
@@ -128,7 +131,7 @@ function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export function createSetupView(options: { mount?: HTMLElement; client?: SolverClient } = {}): HTMLElement {
+export function createSetupView(options: { mount?: HTMLElement; client?: SolverClient; companionClient?: CompanionClient } = {}): HTMLElement {
   const template = document.createElement('template');
   template.innerHTML = templateHtml.trim();
   const element = template.content.firstElementChild as HTMLElement | null;
@@ -140,6 +143,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   };
 
   const client = options.client ?? new SolverClient();
+  const companionClient = options.companionClient ?? new CompanionClient();
   const boardHost = element.querySelector<HTMLElement>('[data-board-host]');
   const modalHost = element.querySelector<HTMLElement>('[data-range-modal-host]');
   const boardSummary = element.querySelector<HTMLElement>('[data-board-summary]');
@@ -153,6 +157,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   const exploreBtn = element.querySelector<HTMLButtonElement>('[data-explore-strategy]');
   const startBtn = element.querySelector<HTMLButtonElement>('[data-action="start"]');
   const stopBtn = element.querySelector<HTMLButtonElement>('[data-action="stop"]');
+  const saveSolveBtn = element.querySelector<HTMLButtonElement>('[data-action="save-solve"]');
+  const solverLogHost = element.querySelector<HTMLElement>('[data-solver-log-host]');
+  const savedSolvesHost = element.querySelector<HTMLElement>('[data-saved-solves-host]');
 
   let rangeText: Record<Role, string> = {
     ip: BTN_OPEN_45_PRESET.rangeText,
@@ -165,6 +172,18 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   let threadsTouched = false;
 
   const picker = boardHost ? createBoardPicker({ mount: boardHost, onChange: () => updateBoardSummary() }) : null;
+  const solverLog = solverLogHost ? createSolverLogDrawer({ mount: solverLogHost, client }) : null;
+  const savedSolves = savedSolvesHost
+    ? createSavedSolvesPanel({
+        mount: savedSolvesHost,
+        client: companionClient,
+        telemetry: sharedSolverTelemetry,
+        onLoadSolve: () => {
+          window.dispatchEvent(new CustomEvent('setup:explore-strategy', { bubbles: true }));
+        },
+      })
+    : null;
+  void savedSolves?.refresh();
   const modal = modalHost
     ? createRangeEditorModal({
         mount: modalHost,
@@ -293,8 +312,10 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
           ? 'Building tree...'
           : 'No active solve.';
     exploreBtn.disabled = snap.state !== 'solved';
+    if (saveSolveBtn) saveSolveBtn.disabled = snap.state !== 'solved';
     if (stopBtn) stopBtn.hidden = snap.state !== 'solving' && snap.state !== 'building';
     if (startBtn) startBtn.disabled = snap.state === 'solving' || snap.state === 'building';
+    solverLog?.setSolving(snap.state === 'solving' || snap.state === 'building');
   };
 
   const buildPayload = () => {
@@ -415,6 +436,20 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     renderStatus();
   };
 
+  const runSaveSolve = async (): Promise<void> => {
+    state.status = 'Saving solve...';
+    state.error = null;
+    renderStatus();
+    try {
+      const saved = await companionClient.saveSolve({});
+      state.status = `Saved solve #${saved.id_solve}.`;
+      await savedSolves?.refresh();
+    } catch (err) {
+      state.error = formatError(err);
+    }
+    renderStatus();
+  };
+
   const runStop = async (): Promise<void> => {
     state.status = 'Stopping solve...';
     state.error = null;
@@ -449,6 +484,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     if (target.closest('[data-action="estimate"]')) { void runEstimate(); return; }
     if (target.closest('[data-action="start"]')) { void runStart(); return; }
     if (target.closest('[data-action="stop"]')) { void runStop(); return; }
+    if (target.closest('[data-action="save-solve"]')) { void runSaveSolve(); return; }
     if (target.closest('[data-explore-strategy]')) {
       window.dispatchEvent(new CustomEvent('setup:explore-strategy', { bubbles: true }));
     }
@@ -564,6 +600,8 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     element.removeEventListener('change', onInput);
     picker?.destroy();
     modal?.destroy();
+    solverLog?.destroy();
+    savedSolves?.destroy();
     element.remove();
   };
 
