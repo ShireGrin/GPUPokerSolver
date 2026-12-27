@@ -193,11 +193,13 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       return;
     }
     vramBadge.textContent = est.fits ? 'Fits' : 'Too large';
+    const fmtMem = (gb: number): string =>
+      gb < 0.1 ? `${(gb * 1024).toFixed(1)} MB` : `${gb.toFixed(2)} GB`;
     if ('per_device_gb' in est) {
       const gpu = est as GpuEstimateResponse;
-      vramBody.innerHTML = `<p><strong>${gpu.total_gb.toFixed(2)} GB</strong> total · ${gpu.per_device_gb.toFixed(2)} GB / GPU · ${gpu.gpu_count} GPU(s)</p><p class="setup-muted">${gpu.precision} · System RAM ${gpu.system_ram_gb.toFixed(1)} GB</p>`;
+      vramBody.innerHTML = `<p><strong>${fmtMem(gpu.total_gb)}</strong> total · ${fmtMem(gpu.per_device_gb)} / GPU · ${gpu.gpu_count} GPU(s)</p><p class="setup-muted">${gpu.precision} · System RAM ${gpu.system_ram_gb.toFixed(1)} GB</p>`;
     } else {
-      vramBody.innerHTML = `<p><strong>${est.cpu_gb.toFixed(2)} GB</strong> CPU PCFR</p><p class="setup-muted">System RAM ${est.system_ram_gb.toFixed(1)} GB</p>`;
+      vramBody.innerHTML = `<p><strong>${fmtMem(est.cpu_gb)}</strong> CPU PCFR</p><p class="setup-muted">System RAM ${est.system_ram_gb.toFixed(1)} GB</p>`;
     }
   };
 

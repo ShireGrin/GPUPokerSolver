@@ -2124,12 +2124,10 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                 destroy_partial();
                 return false;
             }
-            // Part 1: utility ping-pong buffers alias the reach buffers. The
-            // forward pass has completed before this backward graph is launched,
-            // so zero the aliased utility buffers at the start of backward.
-            size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
-            if (dev.d_utilities_in && util_bytes > 0) hipMemsetAsync(dev.d_utilities_in, 0, util_bytes, dev.stream);
-            if (dev.d_utilities_out && util_bytes > 0) hipMemsetAsync(dev.d_utilities_out, 0, util_bytes, dev.stream);
+            // Utility ping-pong buffers alias the reach buffers and are zeroed
+            // once across all devices between the forward and backward passes
+            // (in runMultiDeviceTrain) so cross-device boundary copies into
+            // pd.d_utilities_in are never clobbered before pd runs backward.
             for (int L = dev.level_end - 1; L >= dev.level_begin; --L) {
                 int level_start_local = h_levels[L].first - dev.state_base;
                 int next_global_first = (L + 1 < num_levels) ? h_levels[L + 1].first : (dev.state_base + dev.local_state_count);
@@ -2203,9 +2201,10 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         const DeviceBuffers& dev = device_buffers[d];
         if ((size_t)dev.local_leaf_count > max_leaf_rows) max_leaf_rows = (size_t)dev.local_leaf_count;
     }
-    size_t max_state_bytes = gpuBufferBytes(precision_.reach, max_rows * (size_t)total_node_data_size);
+    size_t max_reach_bytes = gpuBufferBytes(precision_.reach, max_rows * (size_t)total_node_data_size);
+    size_t max_util_bytes = gpuBufferBytes(precision_.utilities, max_rows * (size_t)total_node_data_size);
     size_t max_leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, max_leaf_rows * (size_t)total_node_data_size);
-    size_t staging_bytes = std::max(max_state_bytes, max_leaf_bytes);
+    size_t staging_bytes = std::max(std::max(max_reach_bytes, max_util_bytes), max_leaf_bytes);
     if (staging_bytes == 0) staging_bytes = 1;
 
     void* h_stage = hip_allocate_pinned_host(staging_bytes);
@@ -2408,6 +2407,19 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
             }
         }
 
+        // Forward pass is complete on all devices: sync streams and zero aliased
+        // utility ping-pong buffers across every device BEFORE the bottom-up
+        // backward pass starts so boundary utility copies into pd.d_utilities_in
+        // are never overwritten.
+        for (int d = 0; d < active_device_count; ++d) {
+            DeviceBuffers& dev = device_buffers[d];
+            hip_sync_stream(dev.stream, dev.device_id);
+            hip_initialize_device(dev.device_id);
+            size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
+            if (dev.d_utilities_in && util_bytes > 0) hip_memset_device(dev.d_utilities_in, 0, util_bytes, dev.device_id);
+            if (dev.d_utilities_out && util_bytes > 0) hip_memset_device(dev.d_utilities_out, 0, util_bytes, dev.device_id);
+        }
+
         // Backward bottom-up.
         for (int d = active_device_count - 1; d >= 0; --d) {
             DeviceBuffers& dev = device_buffers[d];
@@ -2452,13 +2464,6 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     }
                 }
                 continue;
-            }
-            // Part 1: zero aliased utility ping-pong buffers right before the
-            // backward pass, after this device's forward pass is complete.
-            {
-                size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)dev.local_max_level_size * (size_t)total_node_data_size);
-                if (dev.d_utilities_in && util_bytes > 0) hip_memset_device(dev.d_utilities_in, 0, util_bytes, dev.device_id);
-                if (dev.d_utilities_out && util_bytes > 0) hip_memset_device(dev.d_utilities_out, 0, util_bytes, dev.device_id);
             }
             void* current_util = dev.d_utilities_in;
             void* next_util = dev.d_utilities_out;
