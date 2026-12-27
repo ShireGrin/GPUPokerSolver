@@ -148,16 +148,16 @@ function buildGrid(): HandClass[] {
     if (handClass.kind === 'pair') {
       grid[handClass.gridRow * RANK_COUNT + handClass.gridColumn] = handClass;
     } else if (handClass.kind === 'suited') {
-      // Suited hands are in the upper-right triangle (row < column): column is
-      // the high rank (closer to A), row is the low rank.
-      const column = 14 - handClass.highRankValue;
-      const row = 14 - handClass.lowRankValue;
+      // Suited hands are in the upper-right triangle (row < column): row is
+      // the high rank (closer to A, smaller index), column is the low rank.
+      const row = 14 - handClass.highRankValue;
+      const column = 14 - handClass.lowRankValue;
       grid[row * RANK_COUNT + column] = handClass;
     } else {
-      // Offsuit hands are in the lower-left triangle (row > column): row is the
-      // high rank (closer to A), column is the low rank.
-      const column = 14 - handClass.lowRankValue;
-      const row = 14 - handClass.highRankValue;
+      // Offsuit hands are in the lower-left triangle (row > column): column is
+      // the high rank (closer to A, smaller index), row is the low rank.
+      const row = 14 - handClass.lowRankValue;
+      const column = 14 - handClass.highRankValue;
       grid[row * RANK_COUNT + column] = handClass;
     }
   }
