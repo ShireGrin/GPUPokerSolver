@@ -335,6 +335,18 @@ __global__ void forward_pass_kernel(
 
 // ----------------------------------------------------------------------------
 
+// One thread per showdown side. Combos for both players are already sorted
+// descending by rank (weakest first). Using 52-card inclusion-exclusion prefix
+// sums, each side's utility is computed in a single O(my_size + op_size) sweep
+// instead of the previous O(my_size * op_size) nested loop.
+//
+// Standard Hold'em payoffs are win = +1, lose = -1, so the tie term
+// tie * 0.5 * (win_payoff + lose_payoff) == 0 and can be dropped. Any identical
+// hole-card combo has my_comb.rank == op_comb.rank, so it is never in the
+// strictly-weaker set nor the strictly-stronger set: single-card subtraction is
+// exact with no double-subtraction, matching PCfrSolver::showdownUtility.
+#define SD_BLOCK_SIZE 32
+
 template<GpuStorageFormat ReachFmt, GpuStorageFormat LeafFmt>
 __global__ void showdown_pass_kernel(
         const GpuState* states, int n_sd,
@@ -343,7 +355,9 @@ __global__ void showdown_pass_kernel(
         int range1_size, int range2_size, float win_payoff, float lose_payoff,
         int level_start
         ) {
-    int sd_idx = blockIdx.x;
+    int task = blockIdx.x * blockDim.x + threadIdx.x;
+    int sd_idx = task >> 1;
+    int side = task & 1;  // 0 = OOP (player 0), 1 = IP (player 1)
     if (sd_idx >= n_sd) return;
 
     const ShowdownPrecalc& sd = showdowns[sd_idx];
@@ -356,41 +370,84 @@ __global__ void showdown_pass_kernel(
     int util_p0_offset = states[state_idx].child_start_idx * node_data_size;
     int util_p1_offset = states[state_idx].child_start_idx * node_data_size + range1_size;
 
-    // OOP (Player 0) Evaluation
-    for (int t = threadIdx.x; t < sd.player_size; t += blockDim.x) {
-        const GpuShowdownComb& p_comb = combs[sd.player_comb_start + t];
-        float win_sum = 0.0f, lose_sum = 0.0f;
-        for (int j = 0; j < sd.oppo_size; ++j) {
-            const GpuShowdownComb& o_comb = combs[sd.oppo_comb_start + j];
-            if (p_comb.card1 == o_comb.card1 || p_comb.card1 == o_comb.card2 ||
-                    p_comb.card2 == o_comb.card1 || p_comb.card2 == o_comb.card2) continue;
-            float oppo_reach = GpuFmtTag<ReachFmt>::load(reach_probs, reach_p1_offset + o_comb.reach_prob_index);
+    // Acting player / opponent comb slices and reach offsets depend on the side.
+    const int my_start  = (side == 0) ? sd.player_comb_start : sd.oppo_comb_start;
+    const int my_size   = (side == 0) ? sd.player_size : sd.oppo_size;
+    const int op_start  = (side == 0) ? sd.oppo_comb_start : sd.player_comb_start;
+    const int op_size   = (side == 0) ? sd.oppo_size : sd.player_size;
+    const int op_reach_off = (side == 0) ? reach_p1_offset : reach_p0_offset;
+    const int my_util_off  = (side == 0) ? util_p0_offset : util_p1_offset;
 
-            if (p_comb.rank < o_comb.rank) win_sum += oppo_reach;
-            else if (p_comb.rank > o_comb.rank) lose_sum += oppo_reach;
-            else { float tie = oppo_reach * 0.5f; win_sum += tie; lose_sum += tie; }
-        }
-        GpuFmtTag<LeafFmt>::store(leaf_utilities, util_p0_offset + p_comb.reach_prob_index, ((win_sum * win_payoff) + (lose_sum * lose_payoff)) * (states[state_idx].pot * 0.5f));
+    // Per-thread shared-memory card sums. 32 threads * 3 * 52 * 4 B ~= 20 KB.
+    __shared__ float total_cs[SD_BLOCK_SIZE][52];
+    __shared__ float win_cs[SD_BLOCK_SIZE][52];
+    __shared__ float wt_cs[SD_BLOCK_SIZE][52];
+    const int lane = threadIdx.x;
+    for (int c = 0; c < 52; ++c) {
+        total_cs[lane][c] = 0.0f;
+        win_cs[lane][c] = 0.0f;
+        wt_cs[lane][c] = 0.0f;
     }
 
-    // IP (Player 1) Evaluation (Mirrored)
-    for (int t = threadIdx.x; t < sd.oppo_size; t += blockDim.x) {
-        const GpuShowdownComb& p_comb = combs[sd.oppo_comb_start + t];
-        float win_sum = 0.0f, lose_sum = 0.0f;
-        for (int j = 0; j < sd.player_size; ++j) {
-            const GpuShowdownComb& o_comb = combs[sd.player_comb_start + j];
-            if (p_comb.card1 == o_comb.card1 || p_comb.card1 == o_comb.card2 ||
-                    p_comb.card2 == o_comb.card1 || p_comb.card2 == o_comb.card2) continue;
-            float oppo_reach = GpuFmtTag<ReachFmt>::load(reach_probs, reach_p0_offset + o_comb.reach_prob_index);
-
-            if (p_comb.rank < o_comb.rank) win_sum += oppo_reach;
-            else if (p_comb.rank > o_comb.rank) lose_sum += oppo_reach;
-            else { float tie = oppo_reach * 0.5f; win_sum += tie; lose_sum += tie; }
-        }
-        GpuFmtTag<LeafFmt>::store(leaf_utilities, util_p1_offset + p_comb.reach_prob_index, ((win_sum * win_payoff) + (lose_sum * lose_payoff)) * (states[state_idx].pot * 0.5f));
+    // Pre-scan the opponent once: total reach and per-card totals.
+    float total_sum = 0.0f;
+    for (int j = 0; j < op_size; ++j) {
+        const GpuShowdownComb& op_comb = combs[op_start + j];
+        float r = GpuFmtTag<ReachFmt>::load(reach_probs, op_reach_off + op_comb.reach_prob_index);
+        total_sum += r;
+        int c1 = op_comb.card1;
+        int c2 = op_comb.card2;
+        if (c1 >= 0 && c1 < 52) total_cs[lane][c1] += r;
+        if (c2 >= 0 && c2 < 52) total_cs[lane][c2] += r;
     }
 
+    // Single rank-sorted sweep over the acting player's combos (weakest -> strongest).
+    float win_sum = 0.0f;
+    float wt_sum = 0.0f;
+    int j_win = 0;
+    int j_tie = 0;
+    for (int i = 0; i < my_size; ++i) {
+        const GpuShowdownComb& my_comb = combs[my_start + i];
 
+        // Strictly weaker opponents (my rank < op rank => win).
+        while (j_win < op_size && my_comb.rank < combs[op_start + j_win].rank) {
+            const GpuShowdownComb& op_comb = combs[op_start + j_win];
+            float r = GpuFmtTag<ReachFmt>::load(reach_probs, op_reach_off + op_comb.reach_prob_index);
+            win_sum += r;
+            int c1 = op_comb.card1;
+            int c2 = op_comb.card2;
+            if (c1 >= 0 && c1 < 52) win_cs[lane][c1] += r;
+            if (c2 >= 0 && c2 < 52) win_cs[lane][c2] += r;
+            ++j_win;
+        }
+
+        // Weaker-or-tied opponents (my rank <= op rank).
+        while (j_tie < op_size && my_comb.rank <= combs[op_start + j_tie].rank) {
+            const GpuShowdownComb& op_comb = combs[op_start + j_tie];
+            float r = GpuFmtTag<ReachFmt>::load(reach_probs, op_reach_off + op_comb.reach_prob_index);
+            wt_sum += r;
+            int c1 = op_comb.card1;
+            int c2 = op_comb.card2;
+            if (c1 >= 0 && c1 < 52) wt_cs[lane][c1] += r;
+            if (c2 >= 0 && c2 < 52) wt_cs[lane][c2] += r;
+            ++j_tie;
+        }
+
+        int mc1 = my_comb.card1;
+        int mc2 = my_comb.card2;
+        float wc1 = (mc1 >= 0 && mc1 < 52) ? win_cs[lane][mc1] : 0.0f;
+        float wc2 = (mc2 >= 0 && mc2 < 52) ? win_cs[lane][mc2] : 0.0f;
+        float tc1 = (mc1 >= 0 && mc1 < 52) ? total_cs[lane][mc1] : 0.0f;
+        float tc2 = (mc2 >= 0 && mc2 < 52) ? total_cs[lane][mc2] : 0.0f;
+        float wtc1 = (mc1 >= 0 && mc1 < 52) ? wt_cs[lane][mc1] : 0.0f;
+        float wtc2 = (mc2 >= 0 && mc2 < 52) ? wt_cs[lane][mc2] : 0.0f;
+
+        float win_u = win_sum - wc1 - wc2;
+        float lose_u = (total_sum - wt_sum) - (tc1 - wtc1) - (tc2 - wtc2);
+
+        float ev = ((win_u * win_payoff) + (lose_u * lose_payoff)) * (states[state_idx].pot * 0.5f);
+        GpuFmtTag<LeafFmt>::store(leaf_utilities, my_util_off + my_comb.reach_prob_index, ev);
+    }
 }
 
 
@@ -992,10 +1049,12 @@ extern "C" {
             float win_payoff, float lose_payoff, int level_start,
             GpuStorageFormat reach_fmt, GpuStorageFormat leaf_fmt, hipStream_t stream
             ) {
-        dim3 blocks(n_sd);
+        if (n_sd <= 0) return;
+        int total_tasks = 2 * n_sd;
+        dim3 blocks((total_tasks + SD_BLOCK_SIZE - 1) / SD_BLOCK_SIZE);
 
 #define SD_LAUNCH(X, L) \
-    hipLaunchKernelGGL((showdown_pass_kernel<X, L>), blocks, BLOCK_SIZE, 0, stream, \
+    hipLaunchKernelGGL((showdown_pass_kernel<X, L>), blocks, SD_BLOCK_SIZE, 0, stream, \
             states, n_sd, showdowns, combs, reach_probs, leaf_utilities, \
             range1_size, range2_size, win_payoff, lose_payoff, level_start)
 
