@@ -1,10 +1,13 @@
 """FastAPI Companion API for PT4 + texassolver_db tourney review."""
+# ruff: noqa: I001
 
 from __future__ import annotations
 
 import logging
 from decimal import Decimal
 from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query
 
 from db import (
     default_players,
@@ -14,7 +17,6 @@ from db import (
     solver_connection,
     solver_url,
 )
-from fastapi import FastAPI, HTTPException, Query
 from pt4 import (
     classify_smart_participation,
     decode_board,
@@ -28,7 +30,6 @@ from pt4 import (
     fetch_tourneys,
     fetch_villain_name,
 )
-
 from ranges import baseline_gto_ranges, build_solver_payload, lookup_cluster_range
 
 logger = logging.getLogger(__name__)
