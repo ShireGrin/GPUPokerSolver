@@ -1,0 +1,39 @@
+<section class="node-lock" data-node-lock-panel>
+  <header class="node-lock__header">
+    <div class="node-lock__titles">
+      <h2 class="node-lock__title">Node Lock</h2>
+      <span class="node-lock__summary" data-lock-summary>No hand class selected.</span>
+    </div>
+    <span class="node-lock__locked-badge" data-locked-badge hidden>0 locked</span>
+  </header>
+
+  <section class="node-lock__section">
+    <div class="node-lock__section-head">
+      <h3 class="node-lock__section-title">Strategy</h3>
+      <button type="button" class="btn btn--ghost node-lock__painter-toggle" data-painter-toggle aria-pressed="false">Painter Mode</button>
+    </div>
+    <div class="node-lock__sliders" data-lock-sliders></div>
+    <p class="node-lock__hint" data-painter-hint hidden>Painter Mode on: click or drag matrix cells and combo rows to lock them with the current brush.</p>
+  </section>
+
+  <section class="node-lock__section">
+    <div class="node-lock__section-head">
+      <h3 class="node-lock__section-title">Hand Category</h3>
+      <span class="node-lock__category-count" data-category-count>0 combos</span>
+    </div>
+    <div class="node-lock__category-row">
+      <select class="input node-lock__category-select" data-category-select aria-label="Hand category"></select>
+      <button type="button" class="btn" data-lock-category>Lock Category</button>
+      <button type="button" class="btn btn--ghost" data-unlock-category>Unlock Category</button>
+    </div>
+  </section>
+
+  <section class="node-lock__section node-lock__section--actions">
+    <button type="button" class="btn btn--primary" data-lock-selected disabled>Lock Selected</button>
+    <button type="button" class="btn" data-unlock-selected disabled>Unlock Selected</button>
+    <button type="button" class="btn" data-clear-locks>Clear All Locks</button>
+    <button type="button" class="btn btn--accent" data-resolve>Re-Solve</button>
+  </section>
+
+  <div class="node-lock__status" data-lock-status role="status" aria-live="polite"></div>
+</section>
