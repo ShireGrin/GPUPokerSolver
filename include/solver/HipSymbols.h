@@ -54,6 +54,17 @@ extern "C" {
         const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
         const uint8_t* locked, hipStream_t stream);
 
+    // Extended forward pass for 3-phase turn-chunked flop execution: when
+    // `turn_chance_reach != nullptr`, CHANCE nodes copy their reach row into
+    // `turn_chance_reach[state.child_start_idx]` instead of expanding children.
+    void hip_launch_forward_pass_ex(
+        const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
+        void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
+        int range1_size, int range2_size,
+        GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
+        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
+        const uint8_t* locked, void* turn_chance_reach, hipStream_t stream);
+
     void hip_launch_backward_pass(
         const GpuState* states, int num_states, int level_start, int level_count,
         void* regrets, void* cum_strategies,
@@ -64,6 +75,41 @@ extern "C" {
         GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
         GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt,
         const uint8_t* locked, hipStream_t stream);
+
+    // Extended backward pass for 3-phase turn-chunked flop execution: when
+    // `turn_chance_util != nullptr`, CHANCE nodes read their summed FP32
+    // utility directly from `turn_chance_util[state.child_start_idx]`.
+    void hip_launch_backward_pass_ex(
+        const GpuState* states, int num_states, int level_start, int level_count,
+        void* regrets, void* cum_strategies,
+        const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
+        int range1_size, int range2_size,
+        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
+        const float* dcfr_coeffs,
+        GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
+        GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt,
+        const uint8_t* locked, const float* turn_chance_util, hipStream_t stream);
+
+    // Seed Level-0 reach probabilities for one turn chunk from captured flop
+    // CHANCE reach rows (applying 1/(valid_turn_count - 2) scaling & blockers).
+    void hip_launch_seed_turn_chunk_reach(
+        const GpuState* states, int chunk_l0_start,
+        const TurnChunkSpan* spans, int span_count,
+        const void* turn_chance_reach, void* reach_probs_out,
+        int range1_size, int range2_size,
+        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
+        GpuStorageFormat reach_fmt, hipStream_t stream);
+
+    // Deterministically accumulate one turn chunk's Level-0 utilities into the
+    // FP32 flop CHANCE utility buffer (one block per span, zero atomics).
+    void hip_launch_accum_turn_chunk_util(
+        const GpuState* states, int chunk_l0_start,
+        const TurnChunkSpan* spans, int span_count,
+        const void* leaf_utilities, const void* utilities_in,
+        float* turn_chance_util,
+        int range1_size, int range2_size,
+        const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
+        GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt, hipStream_t stream);
 
     void hip_launch_showdown_pass(
         const GpuState* states, int n_sd,
