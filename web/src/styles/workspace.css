@@ -1,17 +1,27 @@
 /* Dark responsive workspace layout for GPUPokerSolver Studio */
 
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg, #0d1117);
+  color: var(--text, #e6edf3);
+}
+
 .workspace {
-  max-width: 1440px;
+  max-width: 1760px;
+  width: 100%;
   margin: 0 auto;
-  padding: 24px 20px 48px;
+  padding: 20px 20px 48px;
   display: flex;
   flex-direction: column;
   gap: 20px;
+  box-sizing: border-box;
 }
 
 .workspace__header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
@@ -31,9 +41,63 @@
   color: var(--muted, #8b98a9);
 }
 
+.workspace__tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface, #161b22);
+  border: 1px solid var(--border, #30363d);
+}
+
+.workspace__tab {
+  border: none;
+  background: transparent;
+  color: var(--muted, #8b98a9);
+  padding: 7px 14px;
+  border-radius: 7px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.workspace__tab:hover {
+  color: var(--text, #e6edf3);
+}
+
+.workspace__tab--active {
+  background: var(--accent, #2563eb);
+  color: #ffffff;
+}
+
+.workspace__layout {
+  display: grid;
+  gap: 20px;
+  align-items: start;
+}
+
+.workspace--split .workspace__layout {
+  grid-template-columns: minmax(380px, 520px) minmax(0, 1fr);
+}
+
+.workspace--setup .workspace__pane--explore,
+.workspace--explore .workspace__pane--setup {
+  display: none;
+}
+
+.workspace--setup .workspace__layout,
+.workspace--explore .workspace__layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace__pane {
+  min-width: 0;
+}
+
 .workspace__grid {
   display: grid;
-  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -52,6 +116,12 @@
 
 .workspace__column--main > * {
   min-width: 0;
+}
+
+@media (max-width: 1320px) {
+  .workspace--split .workspace__layout {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 980px) {
