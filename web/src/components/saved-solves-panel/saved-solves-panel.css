@@ -1,0 +1,196 @@
+/* Saved Solves Panel: persisted solve browser with four-color board cards. */
+
+.saved-solves {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+  border-top: 1px solid var(--border, #243040);
+  background: var(--bg-elevated, #0f151d);
+  color: var(--text, #e6edf3);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+
+.saved-solves__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+}
+
+.saved-solves__titles {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.saved-solves__title {
+  margin: 0;
+  font-size: var(--text-sm, 12px);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #8b98a9);
+}
+
+.saved-solves__status {
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-xs, 11px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saved-solves__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex: 0 0 auto;
+}
+
+.saved-solves__count-badge {
+  padding: 2px 9px;
+  border: 1px solid var(--border-strong, #33465e);
+  border-radius: 999px;
+  background: var(--panel-2, #161e29);
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-xs, 11px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.saved-solves__refresh {
+  padding: 4px 10px;
+  font-size: var(--text-xs, 11px);
+}
+
+.saved-solves__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  max-height: 420px;
+  overflow-y: auto;
+}
+
+.saved-solves__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border: 1px solid var(--border, #243040);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--panel-2, #161e29);
+}
+
+.saved-solves__card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+}
+
+.saved-solves__name {
+  font-size: var(--text-sm, 12px);
+  font-weight: 600;
+  color: var(--text, #e6edf3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-solves__locked-badge {
+  padding: 2px 8px;
+  border: 1px solid var(--accent-strong, #fbbf24);
+  border-radius: 999px;
+  background: var(--info-bg, rgba(59, 130, 246, 0.14));
+  color: var(--accent-strong, #fbbf24);
+  font-size: var(--text-xs, 11px);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.saved-solves__card-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
+.saved-solves__board {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.saved-solves__board-empty {
+  color: var(--text-faint, #5f6c7d);
+  font-size: var(--text-xs, 11px);
+}
+
+/* Four-color card conventions (spades/clubs light, hearts red, diamonds blue). */
+.saved-solves__card-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  padding: 2px 5px;
+  border: 1px solid var(--border, #30363d);
+  border-radius: 5px;
+  background: var(--surface-2, #161b22);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.saved-solves__card-chip--s { color: #e6edf3; }
+.saved-solves__card-chip--h { color: #ff7b72; }
+.saved-solves__card-chip--d { color: #58a6ff; }
+.saved-solves__card-chip--c { color: #56d364; }
+
+.saved-solves__meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px var(--space-3, 12px);
+  margin: 0;
+}
+
+.saved-solves__meta dt {
+  color: var(--text-faint, #5f6c7d);
+  font-size: var(--text-xs, 11px);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.saved-solves__meta dd {
+  margin: 0;
+  color: var(--text, #e6edf3);
+  font-size: var(--text-xs, 11px);
+  font-variant-numeric: tabular-nums;
+}
+
+.saved-solves__card-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
+.saved-solves__load,
+.saved-solves__delete {
+  padding: 4px 10px;
+  font-size: var(--text-xs, 11px);
+}
+
+.saved-solves__empty {
+  margin: 0;
+  color: var(--text-faint, #5f6c7d);
+  font-size: var(--text-xs, 11px);
+}
+
+.saved-solves__error {
+  margin: 0;
+  color: var(--danger, #ef4444);
+  font-size: var(--text-xs, 11px);
+}
