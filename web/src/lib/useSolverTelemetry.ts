@@ -48,6 +48,7 @@ export interface SolverTelemetryStore {
   stopPolling: () => void;
   setBaseUrl: (baseUrl: string) => void;
   resetBaseUrl: () => void;
+  patch: (patch: Partial<SolverTelemetrySnapshot>) => void;
   dispose: () => void;
 }
 
@@ -238,6 +239,15 @@ export function createSolverTelemetryStore(
     setBaseUrl(DEFAULT_BASE_URL);
   };
 
+  const patch = (next: Partial<SolverTelemetrySnapshot>) => {
+    snapshot = {
+      ...snapshot,
+      ...next,
+      lastUpdatedAt: Date.now(),
+    };
+    notify();
+  };
+
   const dispose = () => {
     stopPolling();
     listeners.clear();
@@ -256,6 +266,7 @@ export function createSolverTelemetryStore(
     stopPolling,
     setBaseUrl,
     resetBaseUrl,
+    patch,
     dispose,
   };
 }
