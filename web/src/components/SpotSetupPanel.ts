@@ -595,11 +595,11 @@ export function createSpotSetupPanel(options: SpotSetupPanelOptions): SpotSetupP
     },
     engine: {
       engine: 'gpu_hip',
-      precision: 'fp32',
+      precision: 'fp16',
       gpuMode: 'auto',
       iterations: 500,
       exploitabilityTarget: 0.5,
-      threads: 1,
+      threads: Math.max(1, navigator.hardwareConcurrency || 32),
       useIsomorphism: true,
     },
     action: {

@@ -53,7 +53,7 @@ type StatusKind = 'info' | 'success' | 'error' | 'busy';
 
 const DEFAULT_SOLVE_REQUEST: SolveStartRequest = {
   engine: 'gpu_hip',
-  precision: 'fp32',
+  precision: 'fp16',
   gpu_mode: 'auto',
   iterations: 500,
   accuracy: 0.5,
