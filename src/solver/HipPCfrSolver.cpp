@@ -1983,9 +1983,19 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
         level_trainable[L] = counts.trainable[L];
     }
 
-    // Showdown combos estimate: cache per board deal, each showdown board stores
-    // up to (range0 + range1) combos for each player side.
-    uint64_t showdown_comb_estimate = total_showdowns * (uint64_t)(range0_size + range1_size) * 2;
+    // Showdown combos estimate: setupShowdowns() deduplicates h_showdown_combs
+    // per unique river board, storing (range0 + range1) combos once per board.
+    uint64_t unique_boards = 0;
+    if (total_showdowns > 0) {
+        if (initial_board_size <= 3 && remaining_deck >= 2) {
+            unique_boards = (uint64_t)remaining_deck * (uint64_t)(remaining_deck - 1) / 2;
+        } else if (initial_board_size == 4 && remaining_deck >= 1) {
+            unique_boards = (uint64_t)remaining_deck;
+        } else {
+            unique_boards = 1;
+        }
+    }
+    uint64_t showdown_comb_estimate = unique_boards * (uint64_t)(range0_size + range1_size);
 
     est.states_bytes = (size_t)total_states * sizeof(GpuState);
     est.regrets_bytes = gpuBufferBytes(precision.trainable_regrets, (size_t)total_trainable);

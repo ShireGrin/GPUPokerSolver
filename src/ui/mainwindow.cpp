@@ -1262,10 +1262,12 @@ void MainWindow::on_estimateMemoryButtom_clicked()
                 if (!one.empty()) initialBoard.push_back(Card::strCard2int(one));
             }
             std::vector<PrivateCards> range1 = PrivateRangeConverter::rangeStr2Cards(
-                this->ui->ipRangeText->toPlainText().toStdString(), initialBoard);
-            std::vector<PrivateCards> range2 = PrivateRangeConverter::rangeStr2Cards(
                 this->ui->oopRangeText->toPlainText().toStdString(), initialBoard);
+            std::vector<PrivateCards> range2 = PrivateRangeConverter::rangeStr2Cards(
+                this->ui->ipRangeText->toPlainText().toStdString(), initialBoard);
             ps_tree = ps->getGameTree();
+            // range0 = OOP (ActionNode::getPlayer()==0, HipPCfrSolver::ranges[0]),
+            // range1 = IP  (ActionNode::getPlayer()==1, HipPCfrSolver::ranges[1]).
             range0_size = (int)range1.size();
             range1_size = (int)range2.size();
             deck_size = (int)ps->get_deck()->getCards().size();
