@@ -31,6 +31,8 @@ interface SetupState {
   iterations: number;
   exploitabilityTarget: number;
   logInterval: number;
+  preselectedTurn: string;
+  preselectedRiver: string;
   status: string | null;
   error: string | null;
   estimate: TreeEstimateResponse | null;
@@ -65,6 +67,8 @@ const DEFAULT_STATE: SetupState = {
   iterations: 4000,
   exploitabilityTarget: 0.5,
   logInterval: 40,
+  preselectedTurn: '',
+  preselectedRiver: '',
   status: null,
   error: null,
   estimate: null,
@@ -100,6 +104,15 @@ function cloneSizes(sizes: Record<Street, Record<Role, StreetSizing>>): Record<S
 
 function boardString(picker: BoardPickerController): string {
   return picker.getBoardText();
+}
+
+function normalizeCardInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const upper = trimmed[0]?.toUpperCase() ?? '';
+  const lower = (trimmed[1] ?? '').toLowerCase();
+  if (!'AKQJT98765432'.includes(upper) || !'shdc'.includes(lower)) return '';
+  return `${upper}${lower}`;
 }
 
 function formatError(err: unknown): string {
@@ -181,6 +194,24 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     }
   };
 
+  const renderRunoutSummary = (): void => {
+    const summary = element.querySelector<HTMLElement>('[data-runout-summary]');
+    if (!summary) return;
+    const parts = [state.preselectedTurn, state.preselectedRiver].filter(Boolean);
+    summary.textContent = parts.length > 0 ? parts.join(' / ') : 'Auto';
+  };
+
+  const broadcastRunout = (): void => {
+    window.dispatchEvent(new CustomEvent('setup:runout-changed', {
+      bubbles: true,
+      detail: {
+        board: picker ? boardString(picker) : '',
+        preselectedTurn: state.preselectedTurn,
+        preselectedRiver: state.preselectedRiver,
+      },
+    }));
+  };
+
   const renderFields = (): void => {
     const setVal = (selector: string, val: string): void => {
       const el = element.querySelector<HTMLInputElement | HTMLSelectElement>(selector);
@@ -197,6 +228,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     setVal('[data-engine-field="iterations"]', String(state.iterations));
     setVal('[data-engine-field="exploitabilityTarget"]', String(state.exploitabilityTarget));
     setVal('[data-engine-field="logInterval"]', String(state.logInterval));
+    setVal('[data-field="preselectedTurn"]', state.preselectedTurn);
+    setVal('[data-field="preselectedRiver"]', state.preselectedRiver);
+    renderRunoutSummary();
     const iso = element.querySelector<HTMLInputElement>('[data-engine-field="useIsomorphism"]');
     if (iso) iso.checked = state.useIsomorphism;
   };
@@ -305,7 +339,15 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       const payload = buildPayload();
       await client.buildTree(payload);
       state.status = 'Tree built.';
-      window.dispatchEvent(new CustomEvent('setup:tree-built', { bubbles: true, detail: { board: payload.board } }));
+      window.dispatchEvent(new CustomEvent('setup:tree-built', {
+        bubbles: true,
+        detail: {
+          board: payload.board,
+          preselectedTurn: state.preselectedTurn,
+          preselectedRiver: state.preselectedRiver,
+        },
+      }));
+      broadcastRunout();
       renderStatus();
       return true;
     } catch (err) {
@@ -419,6 +461,16 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     if (target.dataset.field === 'effectiveStack') state.effectiveStack = Number(target.value) || 0;
     if (target.dataset.field === 'raiseLimit') state.raiseLimit = Number(target.value) || 0;
     if (target.dataset.field === 'allInThreshold') state.allInThreshold = Number(target.value) || 0;
+    if (target.dataset.field === 'preselectedTurn') {
+      state.preselectedTurn = normalizeCardInput(target.value);
+      renderRunoutSummary();
+      broadcastRunout();
+    }
+    if (target.dataset.field === 'preselectedRiver') {
+      state.preselectedRiver = normalizeCardInput(target.value);
+      renderRunoutSummary();
+      broadcastRunout();
+    }
     if (target.dataset.engineField === 'iterations') state.iterations = Number(target.value) || 1;
     if (target.dataset.engineField === 'exploitabilityTarget') state.exploitabilityTarget = Number(target.value) || 0;
     if (target.dataset.engineField === 'logInterval') state.logInterval = Math.max(1, Number(target.value) || 1);
@@ -451,7 +503,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     }
   };
 
-  (element as HTMLElement & { loadSpot?: (spot: { board: string; pot: number; effective_stack: number; range_oop?: string; range_ip?: string; bet_sizes?: { flop?: number[]; turn?: number[]; river?: number[] } }) => void }).loadSpot = (spot) => {
+  (element as HTMLElement & { loadSpot?: (spot: { board: string; pot: number; effective_stack: number; range_oop?: string; range_ip?: string; bet_sizes?: { flop?: number[]; turn?: number[]; river?: number[] }; preselected_turn?: string; preselected_river?: string }) => void }).loadSpot = (spot) => {
+    state.preselectedTurn = normalizeCardInput(spot.preselected_turn ?? '');
+    state.preselectedRiver = normalizeCardInput(spot.preselected_river ?? '');
     state.pot = Number(spot.pot) || state.pot;
     state.effectiveStack = Number(spot.effective_stack) || state.effectiveStack;
     const nextOop = spot.range_oop ?? rangeText.oop;
@@ -474,6 +528,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     renderFields();
     picker?.setBoard(spot.board);
     updateBoardSummary();
+    broadcastRunout();
     renderRanges();
     renderSizes();
     state.status = 'Loaded spot from tourney review.';
@@ -486,6 +541,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
   element.addEventListener('change', onInput);
 
   renderFields();
+  renderRunoutSummary();
   renderSizes();
   renderRanges();
   updateBoardSummary();

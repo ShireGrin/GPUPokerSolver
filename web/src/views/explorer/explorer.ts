@@ -317,6 +317,8 @@ export function createExplorerView(options: {
   let disposed = false;
   let pendingChance: { nodeId: string; cards: string; childNodeId?: string } | null = null;
   let structureNodes: TreeStructureNode[] = [];
+  let preselectedTurn = '';
+  let preselectedRiver = '';
 
   const setError = (message: string | null): void => {
     if (!errorBanner) return;
@@ -364,6 +366,8 @@ export function createExplorerView(options: {
           cards = nodeCards;
           void navigate(nodeId, nodeCards, false);
         },
+        turn: preselectedTurn || null,
+        river: preselectedRiver || null,
         onRunoutChange: (turn, river) => {
           void handleRunoutChange(turn ?? undefined, river ?? undefined);
         },
@@ -822,10 +826,26 @@ export function createExplorerView(options: {
   const onReloadEvent = (): void => {
     void loadHealthAndTree();
   };
-  const onTreeBuilt = (event: Event): void => {
-    const detail = (event as CustomEvent<{ board?: string }>).detail;
+  const onRunoutChanged = (event: Event): void => {
+    const detail = (event as CustomEvent<{ board?: string; preselectedTurn?: string; preselectedRiver?: string }>).detail;
     if (detail && typeof detail.board === 'string') {
       initialBoard = normalizeBoardString(detail.board);
+    }
+    if (detail) {
+      preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
+      preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
+      ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
+    }
+  };
+  const onTreeBuilt = (event: Event): void => {
+    const detail = (event as CustomEvent<{ board?: string; preselectedTurn?: string; preselectedRiver?: string }>).detail;
+    if (detail && typeof detail.board === 'string') {
+      initialBoard = normalizeBoardString(detail.board);
+    }
+    if (detail) {
+      preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
+      preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
+      ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
     }
     cards = '';
     selectedHandClass = null;
@@ -835,12 +855,14 @@ export function createExplorerView(options: {
   };
   window.addEventListener('setup:explore-strategy', onReloadEvent);
   window.addEventListener('setup:tree-built', onTreeBuilt);
+  window.addEventListener('setup:runout-changed', onRunoutChanged);
 
   (element as HTMLElement & { destroy?: () => void }).destroy = () => {
     disposed = true;
     unsubscribeTelemetry();
     window.removeEventListener('setup:explore-strategy', onReloadEvent);
     window.removeEventListener('setup:tree-built', onTreeBuilt);
+    window.removeEventListener('setup:runout-changed', onRunoutChanged);
     matrix?.destroy();
     treePanel?.destroy?.();
     comboDetailPanel?.destroy?.();

@@ -17,6 +17,24 @@
         <div class="setup-board-host" data-board-host></div>
       </section>
 
+      <section class="setup-card setup-card--runout">
+        <div class="setup-card__head">
+          <h2>Preselected Runout</h2>
+          <span class="setup-chip" data-runout-summary>Auto</span>
+        </div>
+        <p class="setup-muted" style="margin: 0 0 8px; font-size: 12px;">Optional actual Turn / River cards. Leave blank to keep the solver tree generic; pre-highlights the real runout in Strategy &amp; Lock.</p>
+        <div class="setup-fields">
+          <label class="setup-field">
+            <span>Preselected Turn</span>
+            <input class="input" type="text" data-field="preselectedTurn" placeholder="e.g. As" maxlength="2" autocomplete="off" />
+          </label>
+          <label class="setup-field">
+            <span>Preselected River</span>
+            <input class="input" type="text" data-field="preselectedRiver" placeholder="e.g. Kd" maxlength="2" autocomplete="off" />
+          </label>
+        </div>
+      </section>
+
       <section class="setup-card setup-card--ranges">
         <div class="setup-card__head">
           <h2>Ranges</h2>
