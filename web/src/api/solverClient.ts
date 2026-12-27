@@ -162,6 +162,20 @@ export interface SolveStopResponse {
   status: 'stopping' | 'idle';
 }
 
+export interface SolveLogLine {
+  ts?: number;
+  level?: string;
+  message?: string;
+  text?: string;
+  [key: string]: unknown;
+}
+
+export interface SolveLogsResponse {
+  lines: SolveLogLine[];
+  count?: number;
+  error?: string;
+}
+
 export interface NodeAction {
   action: string;
   amount: number;
@@ -426,6 +440,35 @@ export class SolverClient {
 
   stopSolve(): Promise<SolveStopResponse> {
     return this.request<SolveStopResponse>('POST', '/solve/stop');
+  }
+
+  async getSolveLogs(since?: number, limit?: number): Promise<SolveLogsResponse> {
+    try {
+      const result = await this.request<SolveLogsResponse>('GET', '/solve/logs', {
+        query: { since, limit },
+      });
+      if (!result || typeof result !== 'object') {
+        return { lines: [] };
+      }
+      const lines = Array.isArray(result.lines) ? result.lines : [];
+      return { ...result, lines };
+    } catch (error) {
+      if (error instanceof SolverApiError && error.status === 404) {
+        return { lines: [] };
+      }
+      return { lines: [] };
+    }
+  }
+
+  async clearSolveLogs(): Promise<SolveStopResponse | null> {
+    try {
+      return await this.request<SolveStopResponse>('POST', '/solve/logs/clear');
+    } catch (error) {
+      if (error instanceof SolverApiError && error.status === 404) {
+        return null;
+      }
+      return null;
+    }
   }
 
   getTreeStructure(): Promise<TreeStructureResponse> {

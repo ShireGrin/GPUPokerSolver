@@ -136,6 +136,25 @@ export interface LeaksResponse {
   error?: string;
 }
 
+export interface SavedSolveSummary {
+  id_solve: number;
+  id_hand?: number | null;
+  parent_id_solve?: number | null;
+  name?: string | null;
+  label?: string | null;
+  board?: string | null;
+  pot?: number | null;
+  effective_stack?: number | null;
+  created_at?: string | null;
+  [key: string]: unknown;
+}
+
+export interface SavedSolvesResponse {
+  solves: SavedSolveSummary[];
+  count?: number;
+  error?: string;
+}
+
 export class CompanionApiError extends Error {
   readonly status: number;
   readonly statusText: string;
@@ -176,11 +195,22 @@ export class CompanionClient {
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
   }
 
-  private async request<T>(path: string): Promise<T> {
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: 'GET',
+  private async request<T>(
+    path: string,
+    options: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
+  ): Promise<T> {
+    const init: RequestInit = {
+      method: options.method ?? 'GET',
       headers: { Accept: 'application/json' },
-    });
+    };
+    if (options.body !== undefined) {
+      init.headers = {
+        ...(init.headers as Record<string, string>),
+        'Content-Type': 'application/json',
+      };
+      init.body = JSON.stringify(options.body);
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, init);
     const text = await response.text();
     let parsed: unknown = null;
     if (text) {
@@ -250,5 +280,22 @@ export class CompanionClient {
 
   getTourneyLeaks(idTourney: number): Promise<LeaksResponse> {
     return this.request<LeaksResponse>(`/tourneys/${idTourney}/leaks`);
+  }
+
+  getSolves(limit?: number): Promise<SavedSolvesResponse> {
+    const query = buildQuery({ limit });
+    return this.request<SavedSolvesResponse>(`/solves${query}`);
+  }
+
+  saveSolve(payload: { id_hand?: number | null; parent_id_solve?: number | null } = {}): Promise<SavedSolveSummary> {
+    return this.request<SavedSolveSummary>('/solves/save', { method: 'POST', body: payload });
+  }
+
+  loadSolve(idSolve: number): Promise<unknown> {
+    return this.request<unknown>(`/solves/${idSolve}/load`, { method: 'POST' });
+  }
+
+  deleteSolve(idSolve: number): Promise<unknown> {
+    return this.request<unknown>(`/solves/${idSolve}`, { method: 'DELETE' });
   }
 }
