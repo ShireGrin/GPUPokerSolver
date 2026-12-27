@@ -52,8 +52,6 @@ RangeSelector::RangeSelector(QTextEdit* rangeEdit,QWidget *parent,QSolverJob::Mo
                 );
     connect(ui->rangeFilesTreeView, SIGNAL(expanded(QModelIndex)), this, SLOT(onExpanded(QModelIndex)));
 
-    this->setWindowState(Qt::WindowMaximized);
-
     /*
     timer = new QTimer(this);
     connect(timer, SIGNAL(timeout()), this, SLOT(update_second()));

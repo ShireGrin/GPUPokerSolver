@@ -12,7 +12,6 @@ ProfileClusterExplorer::ProfileClusterExplorer(QWidget *parent) :
     isUpdating(false)
 {
     setWindowTitle("Profile Cluster Explorer");
-    setWindowState(Qt::WindowMaximized);
 
     // Setup UI
     QHBoxLayout *mainLayout = new QHBoxLayout(this);

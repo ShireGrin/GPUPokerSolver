@@ -19,6 +19,11 @@ class QSolverJob : public QThread
 private:
     QSTextEdit * textEdit;
 public:
+    // Emitted (queued to the GUI thread) when a solver mission throws so
+    // MainWindow can log the error, re-enable controls and warn the user.
+signals:
+    void solveFailed(const QString& message);
+public:
     enum Mode{
         HOLDEM,
         SHORTDECK
@@ -87,5 +92,9 @@ public:
     // existing callers keep the legacy use_halffloats/use_fp16 behaviour.
     GpuPrecisionConfig gpuPrecisionConfig = GpuPrecisionConfig::fromFp16Toggle(false);
     bool gpuPrecisionConfigSet = false;
+    // Set to true when run() catches a solver exception (e.g. VRAM overflow)
+    // so MainWindow::onSolverJobFinished() does not open a StrategyExplorer on
+    // a failed/null solver.
+    bool last_mission_failed = false;
 };
 #endif // QSOLVERJOB_H

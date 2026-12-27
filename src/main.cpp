@@ -126,7 +126,9 @@ int main(int argc, char *argv[])
     DBManager::instance().init();
 
     MainWindow w;
-    w.show();
+    // Maximize cleanly from the non-racy startup flow (avoids post-map
+    // setWindowState() hacks that break Qt6/Wayland xdg_toplevel configure).
+    w.showMaximized();
 
     return a.exec();
 }

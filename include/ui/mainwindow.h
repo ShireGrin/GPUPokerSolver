@@ -73,6 +73,7 @@ private slots:
 
     void on_oopRangeText_textChanged();
     void onSolverJobFinished();
+    void onSolveFailed(const QString& message);
 
 private:
     void openStrategyExplorer(bool maximized);

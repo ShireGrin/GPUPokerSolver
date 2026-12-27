@@ -20,6 +20,11 @@ extern "C" {
     // error or invalid device_index.
     bool hip_get_device_info(int device_index, char* name, size_t name_len,
                              char* gcn_arch, size_t arch_len, size_t* vram_bytes);
+    // Queries the live free/total device memory (in bytes) of device_index via
+    // hipMemGetInfo, temporarily selecting the requested device and restoring
+    // the previously active device afterwards where feasible. Returns false on
+    // a null out-pointer, an invalid device_index, or any HIP error.
+    bool hip_get_device_mem_info(int device_index, size_t* free_bytes, size_t* total_bytes);
 
     void* hip_allocate_device(size_t size, int device);
     void hip_free_device(void* ptr, int device);

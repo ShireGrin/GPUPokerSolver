@@ -761,6 +761,34 @@ bool hip_get_device_info(int device_index, char* name, size_t name_len,
     return true;
 }
 
+bool hip_get_device_mem_info(int device_index, size_t* free_bytes, size_t* total_bytes) {
+    if (!free_bytes || !total_bytes) return false;
+    if (device_index < 0) return false;
+    int device_count = 0;
+    if (hipGetDeviceCount(&device_count) != hipSuccess) return false;
+    if (device_index >= device_count) return false;
+
+    // Save the currently active device so callers do not observe a side effect.
+    int previous_device = -1;
+    bool have_previous = (hipGetDevice(&previous_device) == hipSuccess);
+
+    if (hipSetDevice(device_index) != hipSuccess) return false;
+
+    size_t free_mem = 0;
+    size_t total_mem = 0;
+    hipError_t err = hipMemGetInfo(&free_mem, &total_mem);
+
+    // Best-effort restore of the previously active device.
+    if (have_previous && previous_device >= 0) {
+        (void)hipSetDevice(previous_device);
+    }
+
+    if (err != hipSuccess) return false;
+    *free_bytes = free_mem;
+    *total_bytes = total_mem;
+    return true;
+}
+
 void* hip_allocate_device(size_t size, int device) {
     if (hipSetDevice(device) != hipSuccess) return nullptr;
     void* ptr = nullptr;

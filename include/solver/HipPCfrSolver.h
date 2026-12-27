@@ -47,6 +47,40 @@ class HipPCfrSolver : public PCfrSolver {
         // M3: read-only GPU telemetry snapshot (copy-on-read).
         GpuTelemetrySnapshot getGpuTelemetrySnapshot() const override;
 
+        // Solver-aware VRAM estimate mirroring printExpectedVramUsage()'s
+        // buffer accounting. Whole-tree (single-GPU) demand plus, when more
+        // than one active device is configured, the per-device slice and
+        // combined demand. All sizes are bytes.
+        struct GpuVramEstimate {
+            size_t states_bytes = 0;
+            size_t regrets_bytes = 0;
+            size_t cum_strategies_bytes = 0;
+            size_t locked_bytes = 0;
+            size_t reach_bytes = 0;
+            size_t utilities_bytes = 0;
+            size_t leaf_utilities_bytes = 0;
+            size_t showdown_bytes = 0;
+            size_t map_bytes = 0;
+            size_t total_bytes = 0;          // whole-tree (single-GPU) demand
+            int active_device_count = 1;
+            std::vector<size_t> per_device_bytes; // slice per active device
+            size_t combined_demand_bytes = 0;     // sum of per-device slices
+        };
+        GpuVramEstimate estimateGpuVram() const;
+
+        // Fast O(abstract_tree_nodes) estimate directly from a built GameTree,
+        // before any solver exists. Mirrors printExpectedVramUsage()'s buffer
+        // accounting and, when active_device_count > 1, partitions BFS levels
+        // exactly like selectActiveDevices()/computeLevelPartition().
+        static GpuVramEstimate estimateGpuVramForTree(
+            const std::shared_ptr<GameTree>& tree,
+            int range0_size,
+            int range1_size,
+            int deck_size,
+            int initial_board_size,
+            const GpuPrecisionConfig& precision,
+            int active_device_count);
+
     private:
         void buildGpuStates();
         void logDetectedGpuDevices();

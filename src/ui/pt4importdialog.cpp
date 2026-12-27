@@ -52,10 +52,15 @@ PT4ImportDialog::PT4ImportDialog(QWidget *parent) :
     // Make dialog standalone, resizable, and maximizable
     setWindowFlags(windowFlags() | Qt::Window | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint);
 
-    // Auto-maximize dialog on start
-    QTimer::singleShot(50, this, [this]() {
-        this->setWindowState(this->windowState() | Qt::WindowMaximized);
-    });
+    // Size safely relative to the active screen instead of a delayed
+    // post-map maximize hack (which triggers Qt6/Wayland 0x0 configure warnings).
+    if (QScreen *screen = QGuiApplication::screenAt(QCursor::pos())) {
+        const QRect avail = screen->availableGeometry();
+        this->resize(qMin(avail.width() * 9 / 10, 1600),
+                     qMin(avail.height() * 9 / 10, 1000));
+    } else {
+        this->resize(1100, 650);
+    }
 
     // Setup columns
     ui->handsTable->setColumnCount(9);
@@ -118,8 +123,6 @@ PT4ImportDialog::PT4ImportDialog(QWidget *parent) :
     
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
-
-    this->resize(1100, 650);
 
     // Connect selection change signal to update visualizer
     connect(ui->handsTable->selectionModel(), &QItemSelectionModel::currentRowChanged,

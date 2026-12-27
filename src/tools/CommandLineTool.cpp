@@ -206,6 +206,7 @@ void CommandLineTool::processCommand(string input) {
         }
     }else if(command == "start_solve"){
         cout << "<<<START SOLVING>>>" << endl;
+        try {
         this->ps.buildSolverOnly(
                 this->range_ip,
                 this->range_oop,
@@ -226,6 +227,10 @@ void CommandLineTool::processCommand(string input) {
         );
         this->ps.train(
         );
+        } catch (const std::exception& e) {
+            std::cerr << "Solver error: " << e.what() << std::endl;
+            exit(1);
+        }
     }else if(command == "dump_result"){
         string output_file = paramstr;
         this->ps.dump_strategy(QString::fromStdString(output_file),this->dump_rounds);
