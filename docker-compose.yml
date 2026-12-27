@@ -13,6 +13,44 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
 
+  poker-solver:
+    build:
+      context: ./solver
+      dockerfile: Dockerfile
+    container_name: poker-solver
+    restart: unless-stopped
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - "${RENDER_GID:-992}"
+    security_opt:
+      - seccomp:unconfined
+    ipc: host
+    volumes:
+      - ./build:/app/build:ro
+      - ./src/resources:/app/resources:ro
+      - ${ROCM_PATH:-/opt/rocm/core-7.13}:/opt/rocm:ro
+      - ${QT_PATH:-/mnt/external-1/Qt/6.11.1/gcc_64}:/opt/qt:ro
+    environment:
+      LD_LIBRARY_PATH: /opt/rocm/lib:/opt/qt/lib
+      QT_QPA_PLATFORM: offscreen
+      ROCM_PATH: /opt/rocm
+      GPUPOKER_MULTI_GPU: ${GPUPOKER_MULTI_GPU:-1}
+      GPUPOKER_TURN_CHUNKS: ${GPUPOKER_TURN_CHUNKS:-auto}
+    ports:
+      - "127.0.0.1:${SOLVER_PORT:-8765}:8765"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8765/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - default
+      - aicompany_default
+
   poker-companion:
     build:
       context: ./companion
@@ -21,13 +59,14 @@ services:
     restart: unless-stopped
     depends_on:
       - postgres_db
+      - poker-solver
     env_file:
       - .env
     environment:
       DB_SOLVER_HOST: ${DB_SOLVER_DOCKER_HOST:-host.docker.internal}
       DB_SOLVER_PORT: ${DB_SOLVER_DOCKER_PORT:-5432}
       DB_PT4_HOST: ${DB_PT4_DOCKER_HOST:-host.docker.internal}
-      SOLVER_API_URL: ${SOLVER_DOCKER_URL:-http://host.docker.internal:8765}
+      SOLVER_API_URL: ${SOLVER_DOCKER_URL:-http://poker-solver:8765}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -44,6 +83,7 @@ services:
     restart: unless-stopped
     depends_on:
       - poker-companion
+      - poker-solver
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
