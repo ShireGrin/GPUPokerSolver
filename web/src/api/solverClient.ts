@@ -42,9 +42,10 @@ export interface GpuStatusResponse {
 }
 
 export interface StreetCfg {
-  bet_sizes?: number[];
-  raise_sizes?: number[];
-  allin_threshold?: number;
+  bet?: number[];
+  raise?: number[];
+  donk?: number[];
+  allin?: boolean;
   [key: string]: unknown;
 }
 

@@ -87,7 +87,8 @@ function formatPercent(freq: number): string {
 }
 
 function playerLabel(player: 0 | 1): string {
-  return player === 0 ? 'OOP' : 'IP';
+  // In TexasSolver / GPUPokerSolver, player 1 is OOP (acts first) and player 0 is IP.
+  return player === 1 ? 'OOP' : 'IP';
 }
 
 function actionKind(action: NodeAction): ActionColorKind {
@@ -229,6 +230,7 @@ export function createExplorerView(options: {
 
   let matrix: RangeMatrixController | null = null;
   let hasTree = false;
+  let initialBoard = '';
   let cards = '';
   let currentNode: SolveNodeResponse | null = null;
   let breadcrumb: BreadcrumbEntry[] = [];
@@ -355,7 +357,7 @@ export function createExplorerView(options: {
         <span class="explorer-action__name">${escapeHtml(info.label)}${info.isLocked ? ' <span class="explorer-action__lock">Locked</span>' : ''}</span>
         <span class="explorer-action__pct">${escapeHtml(info.aggregateFrequencyPct)}</span>
         <span class="explorer-action__bar" aria-hidden="true"><span class="explorer-action__fill" style="width:${(info.aggregateFrequency * 100).toFixed(1)}%;background:${ACTION_COLORS[kind]}"></span></span>
-        <span class="explorer-action__chips">${info.action.amount > 0 ? `${formatPot(info.action.amount)} chips` : ''}</span>
+        <span class="explorer-action__chips">${info.action.amount > 0 ? formatPot(info.action.amount) : ''}</span>
       `;
       btn.addEventListener('click', () => {
         if (info.childNodeId) void navigate(info.childNodeId, cards, true);
@@ -409,7 +411,7 @@ export function createExplorerView(options: {
   const renderChanceStrip = (node: ChanceNodeResponse): void => {
     if (!chanceStrip || !chanceGrid) return;
     chanceStrip.hidden = false;
-    const deadCards = parseCards(cards).map((c) => c.code);
+    const deadCards = [...parseCards(initialBoard), ...parseCards(cards)].map((c) => c.code);
     const live = new Map(getLiveCards(deadCards).map((c) => [c.code, c]));
     if (chanceHint) {
       chanceHint.textContent = `${ROUND_LABELS[node.round + 1] ?? 'Next street'} card · dead cards disabled`;
@@ -524,12 +526,29 @@ export function createExplorerView(options: {
     }
   };
 
+  const buildNodeWeights = (node: ActionNodeResponse): Record<string, number> => {
+    const counts = new Map<string, number>();
+    for (const combo of node.combos ?? []) {
+      if (!combo) continue;
+      const handClass = normalizeComboToHandClass(combo);
+      if (!handClass) continue;
+      counts.set(handClass, (counts.get(handClass) ?? 0) + 1);
+    }
+    const weights: Record<string, number> = {};
+    for (const [handClass, count] of counts) {
+      const maxCombos = handClass.length === 2 ? 6 : handClass.endsWith('s') ? 4 : 12;
+      weights[handClass] = Math.min(1, count / maxCombos);
+    }
+    return weights;
+  };
+
   const renderHeatmap = (node: ActionNodeResponse | null): void => {
     if (!heatmapHost) return;
     if (!matrix) {
       matrix = createRangeMatrix({
         mount: heatmapHost,
         mode: 'strategy',
+        readOnly: true,
         onSelect: (detail) => {
           selectedHandClass = detail.handClass;
           renderComboDetail(currentNode?.type === 'action' ? currentNode : null, selectedHandClass);
@@ -538,9 +557,11 @@ export function createExplorerView(options: {
       });
     }
     if (node) {
+      matrix.setWeights(buildNodeWeights(node));
       matrix.setHeatData(buildHeatData(node));
       if (heatmapStatus) heatmapStatus.textContent = `${node.actions.length} actions · ${(node.combos ?? []).length} combos`;
     } else {
+      matrix.setWeights({});
       matrix.setHeatData(null);
       if (heatmapStatus) heatmapStatus.textContent = 'No action node';
     }
@@ -657,7 +678,7 @@ export function createExplorerView(options: {
 
   const reSolve = async (): Promise<void> => {
     try {
-      await client.startSolve({ engine: 'gpu_hip', precision: 'bf16', gpu_mode: 'auto', iterations: 500, accuracy: 0.5 });
+      await client.startSolve({ engine: 'gpu_hip', precision: 'bf16', gpu_mode: 'auto', iterations: 4000, accuracy: 0.5, log_interval: 40 });
       if (lockStatus) lockStatus.textContent = 'Re-solve started.';
     } catch (error) {
       if (lockStatus) lockStatus.textContent = error instanceof Error ? `Re-solve failed: ${error.message}` : 'Re-solve failed.';
@@ -679,14 +700,23 @@ export function createExplorerView(options: {
   const onReloadEvent = (): void => {
     void loadHealthAndTree();
   };
+  const onTreeBuilt = (event: Event): void => {
+    const detail = (event as CustomEvent<{ board?: string }>).detail;
+    if (detail && typeof detail.board === 'string') {
+      initialBoard = detail.board;
+    }
+    cards = '';
+    selectedHandClass = null;
+    void loadHealthAndTree();
+  };
   window.addEventListener('setup:explore-strategy', onReloadEvent);
-  window.addEventListener('setup:tree-built', onReloadEvent);
+  window.addEventListener('setup:tree-built', onTreeBuilt);
 
   (element as HTMLElement & { destroy?: () => void }).destroy = () => {
     disposed = true;
     unsubscribeTelemetry();
     window.removeEventListener('setup:explore-strategy', onReloadEvent);
-    window.removeEventListener('setup:tree-built', onReloadEvent);
+    window.removeEventListener('setup:tree-built', onTreeBuilt);
     matrix?.destroy();
     element.remove();
   };

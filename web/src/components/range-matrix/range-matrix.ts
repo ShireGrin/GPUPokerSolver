@@ -103,6 +103,8 @@ export interface RangeMatrixOptions {
   heatData?: RangeMatrixHeatData;
   /** Weight painted per cell on click/drag when editing range mode (0..1). */
   paintWeight?: number;
+  /** Disable drag-painting in range mode (selection-only for Explorer view). */
+  readOnly?: boolean;
   /** Called on every range edit. */
   onChange?: (detail: RangeMatrixChangeDetail) => void;
   /** Called when the selected hand class changes. */
@@ -408,7 +410,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   };
 
   const handlePointerDown = (event: PointerEvent): void => {
-    if (mode !== 'range') return;
+    if (mode !== 'range' || options.readOnly) return;
     const target = event.target as HTMLElement | null;
     const cell = target?.closest<HTMLButtonElement>('[data-hand-class]');
     if (!cell) return;
@@ -450,7 +452,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   };
 
   const handleGridClick = (event: MouseEvent): void => {
-    if (mode === 'range') return;
+    if (mode === 'range' && !options.readOnly) return;
     const target = event.target as HTMLElement | null;
     const cell = target?.closest<HTMLButtonElement>('[data-hand-class]');
     if (!cell) return;

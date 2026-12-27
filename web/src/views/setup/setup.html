@@ -13,6 +13,7 @@
           <h2>Board</h2>
           <span class="setup-chip" data-board-summary>No board</span>
         </div>
+        <p class="setup-muted" style="margin: 0 0 8px; font-size: 12px;">3 cards = full Flop → Turn → River tree · 4 = Turn · 5 = River · Click a filled slot to clear it.</p>
         <div class="setup-board-host" data-board-host></div>
       </section>
 
@@ -145,6 +146,10 @@
           <label class="setup-field">
             <span>Accuracy (%)</span>
             <input class="input" type="number" min="0" step="0.01" data-engine-field="exploitabilityTarget" />
+          </label>
+          <label class="setup-field">
+            <span>Log Interval</span>
+            <input class="input" type="number" min="1" step="1" data-engine-field="logInterval" />
           </label>
           <label class="setup-field setup-field--checkbox">
             <span>Use Isomorphism</span>
