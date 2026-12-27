@@ -1205,7 +1205,7 @@ void HipPCfrSolver::train() {
     float win_payoff = 1.0f;  // Standard pot win utility scaling multiplier
     float lose_payoff = -1.0f;
 
-    qDebug().noquote() << "Starting GPU Solver in " << (use_fp16 ? "FP16 half-precision" : "FP32 single-precision") << " mode.";
+    qDebug().noquote() << "Starting GPU Solver in " << gpuPrecisionPresetName(precision_preset_) << " precision mode.";
 
 
     // Set initial reach probabilities at root for BOTH players
@@ -2007,7 +2007,7 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVram() const {
     est.states_bytes = h_states.size() * sizeof(GpuState);
     est.regrets_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)total_trainable_size);
     est.cum_strategies_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
-    est.locked_bytes = (size_t)total_trainable_size * sizeof(uint8_t);
+    est.locked_bytes = (size_t)std::max(1, (total_trainable_size + 7) / 8);
     est.reach_bytes = gpuBufferBytes(precision_.reach, (size_t)max_level_size * (size_t)total_node_data_size) * 2
         + gpuBufferBytes(precision_.reach, (size_t)total_node_data_size);
     est.utilities_bytes = gpuBufferBytes(precision_.utilities, (size_t)max_level_size * (size_t)total_node_data_size) * 2;
@@ -2166,7 +2166,7 @@ HipPCfrSolver::GpuVramEstimate HipPCfrSolver::estimateGpuVramForTree(
     est.states_bytes = (size_t)total_states * sizeof(GpuState);
     est.regrets_bytes = gpuBufferBytes(precision.trainable_regrets, (size_t)total_trainable);
     est.cum_strategies_bytes = gpuBufferBytes(precision.trainable_cum, (size_t)total_trainable);
-    est.locked_bytes = (size_t)total_trainable * sizeof(uint8_t);
+    est.locked_bytes = (size_t)std::max<size_t>(1, (total_trainable + 7) / 8);
     est.reach_bytes = gpuBufferBytes(precision.reach, (size_t)max_level_size * (size_t)total_node_data_size) * 2
         + gpuBufferBytes(precision.reach, (size_t)total_node_data_size);
     est.utilities_bytes = gpuBufferBytes(precision.utilities, (size_t)max_level_size * (size_t)total_node_data_size) * 2;
@@ -2216,7 +2216,7 @@ void HipPCfrSolver::printExpectedVramUsage() {
     size_t states_bytes = h_states.size() * sizeof(GpuState);
     size_t regrets_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)total_trainable_size);
     size_t cum_strategies_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
-    size_t locked_bytes = total_trainable_size * sizeof(uint8_t);
+    size_t locked_bytes = (size_t)std::max(1, (total_trainable_size + 7) / 8);
 
     int max_level_size = 0;
     for (const auto& pair : h_levels) {
