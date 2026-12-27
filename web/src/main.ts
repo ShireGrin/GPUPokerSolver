@@ -11,8 +11,10 @@
  */
 
 import { SolverClient, type SolveStartRequest } from './api/solverClient.ts';
+import { CompanionClient } from './api/companionClient.ts';
 import { createTelemetryBar } from './components/TelemetryBar.ts';
 import { createSpotSetupPanel } from './components/SpotSetupPanel.ts';
+import { createTourneyReviewPanel, type SpotVariant } from './components/TourneyReviewPanel.ts';
 import { StrategyExplorer } from './components/StrategyExplorer.ts';
 import {
   StrategyHeatmap,
@@ -31,9 +33,10 @@ import './styles/spotSetupPanel.css';
 import './styles/strategyExplorer.css';
 import './styles/strategyHeatmap.css';
 import './styles/nodeLockingPanel.css';
+import './styles/tourneyReviewPanel.css';
 import './styles/workspace.css';
 
-type LayoutMode = 'split' | 'setup' | 'explore';
+type LayoutMode = 'split' | 'setup' | 'explore' | 'review';
 
 const DEFAULT_SOLVE_REQUEST: SolveStartRequest = {
   engine: 'gpu_hip',
@@ -68,6 +71,7 @@ if (app) {
         <button type="button" class="workspace__tab workspace__tab--active" data-layout="split" role="tab" aria-selected="true">Split View</button>
         <button type="button" class="workspace__tab" data-layout="setup" role="tab" aria-selected="false">Setup &amp; Solve</button>
         <button type="button" class="workspace__tab" data-layout="explore" role="tab" aria-selected="false">Strategy Explorer</button>
+        <button type="button" class="workspace__tab" data-layout="review" role="tab" aria-selected="false">Tourney Review</button>
       </div>
     </header>
     <div class="workspace__layout">
@@ -81,6 +85,7 @@ if (app) {
           </section>
         </div>
       </section>
+      <section class="workspace__pane workspace__pane--review" id="workspace-review"></section>
     </div>
   `;
 
@@ -91,6 +96,7 @@ if (app) {
   const explorerHost = workspace.querySelector<HTMLElement>('#workspace-explorer');
   const heatmapHost = workspace.querySelector<HTMLElement>('#workspace-heatmap');
   const lockingHost = workspace.querySelector<HTMLElement>('#workspace-locking');
+  const reviewHost = workspace.querySelector<HTMLElement>('#workspace-review');
 
   const client = new SolverClient({
     baseUrl: sharedSolverTelemetry.getSnapshot().baseUrl,
@@ -101,6 +107,20 @@ if (app) {
     client,
     mount: setupHost ?? undefined,
   });
+
+  let setLayoutRef: ((mode: LayoutMode) => void) | null = null;
+
+  const companionClient = new CompanionClient();
+  const tourneyReviewPanel = createTourneyReviewPanel({
+    client: companionClient,
+    mount: reviewHost ?? undefined,
+    onLoadSpot: (spot, variant: SpotVariant, detail) => {
+      spotSetupPanel.loadSpot(spot);
+      setLayoutRef?.('split');
+      console.info(`Loaded ${variant} spot for hand ${detail.id_hand}`);
+    },
+  });
+  void tourneyReviewPanel.refresh();
 
   let currentCards = '';
   let heatmap: StrategyHeatmap | null = null;
@@ -166,7 +186,7 @@ if (app) {
     workspace.querySelectorAll<HTMLButtonElement>('[data-layout]'),
   );
   const setLayout = (mode: LayoutMode): void => {
-    workspace.classList.remove('workspace--split', 'workspace--setup', 'workspace--explore');
+    workspace.classList.remove('workspace--split', 'workspace--setup', 'workspace--explore', 'workspace--review');
     workspace.classList.add(`workspace--${mode}`);
     for (const btn of tabButtons) {
       const active = btn.dataset.layout === mode;
@@ -174,6 +194,7 @@ if (app) {
       btn.setAttribute('aria-selected', String(active));
     }
   };
+  setLayoutRef = setLayout;
   for (const btn of tabButtons) {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.layout as LayoutMode | undefined;
@@ -210,6 +231,7 @@ if (app) {
     hot.dispose(() => {
       unsubscribe();
       explorer.destroy();
+      tourneyReviewPanel.destroy();
       spotSetupPanel.destroy();
       telemetryBar.destroy();
     });

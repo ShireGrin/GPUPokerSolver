@@ -10,6 +10,11 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/solver/, ''),
       },
+      '/api': {
+        target: process.env.COMPANION_API_URL || 'http://127.0.0.1:8766',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, ''),
+      },
     },
   },
 });
