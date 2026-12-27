@@ -19,6 +19,24 @@
       "paths": ["src/", "include/", "GPUPokerSolver.pro", "ci/"],
       "cwd": ".",
       "commands": [["bash", "-c", "JOBS=${JOBS:-4} bash ci/build.sh"]]
+    },
+    {
+      "name": "web-ui-build",
+      "paths": ["web/"],
+      "cwd": "web",
+      "commands": [["bash", "-c", "npm ci && npm run build"]]
+    },
+    {
+      "name": "no-tracked-node-modules",
+      "paths": [],
+      "cwd": ".",
+      "commands": [["bash", "-c", "if git ls-files web/node_modules | grep -q .; then echo 'ERROR: web/node_modules is tracked in git' >&2; exit 1; fi; echo 'ok: web/node_modules is not tracked'"]]
+    },
+    {
+      "name": "server-smoke-test",
+      "paths": ["src/server/", "include/server/", "scripts/test_server.py"],
+      "cwd": ".",
+      "commands": [["bash", "-c", "if [ -x build/GPUPokerSolver ]; then python3 scripts/test_server.py --engine cpu_pcfr --iterations 10; else echo 'skipped: build/GPUPokerSolver not built yet' >&2; fi"]]
     }
   ],
   "metrics": [
@@ -28,6 +46,13 @@
       "cwd": ".",
       "command": ["python3", "scripts/bench_precision.py", "--json"],
       "timeout_seconds": 1800
+    },
+    {
+      "name": "ui_bundle_size",
+      "paths": ["web/"],
+      "cwd": "web",
+      "command": ["bash", "-c", "node -e 'const fs=require(\"fs\"),p=require(\"path\");const d=\"dist/assets\";let js=0,css=0;try{for(const f of fs.readdirSync(d)){const s=fs.statSync(p.join(d,f)).size;if(f.endsWith(\".js\"))js+=s;else if(f.endsWith(\".css\"))css+=s;}}catch(e){}const kb=n=>Math.round(n/1024*100)/100;console.log(JSON.stringify({ui_bundle_js_kb:kb(js),ui_bundle_css_kb:kb(css),ui_bundle_total_kb:kb(js+css)}));'"],
+      "timeout_seconds": 600
     }
   ],
   "language": "cpp",
@@ -35,7 +60,8 @@
   "stages": {
     "validate": [
       "qmake -o /tmp/ci-Makefile GPUPokerSolver.pro",
-      "export PYTHONPYCACHEPREFIX=$(mktemp -d) && find scripts src/resources/python database -name '*.py' -print0 | xargs -0 -r python3 -m py_compile"
+      "export PYTHONPYCACHEPREFIX=$(mktemp -d) && find scripts src/resources/python database -name '*.py' -print0 | xargs -0 -r python3 -m py_compile",
+      "if git ls-files web/node_modules | grep -q .; then echo 'ERROR: web/node_modules is tracked in git' >&2; exit 1; fi; echo 'ok: web/node_modules is not tracked'"
     ],
     "build": [
       "mkdir -p build-ci && cd build-ci && qmake ../GPUPokerSolver.pro && make -j$(nproc)"
