@@ -82,12 +82,17 @@
 }
 
 .workspace--setup .workspace__pane--explore,
-.workspace--explore .workspace__pane--setup {
+.workspace--setup .workspace__pane--review,
+.workspace--explore .workspace__pane--setup,
+.workspace--explore .workspace__pane--review,
+.workspace--review .workspace__pane--setup,
+.workspace--review .workspace__pane--explore {
   display: none;
 }
 
 .workspace--setup .workspace__layout,
-.workspace--explore .workspace__layout {
+.workspace--explore .workspace__layout,
+.workspace--review .workspace__layout {
   grid-template-columns: minmax(0, 1fr);
 }
 

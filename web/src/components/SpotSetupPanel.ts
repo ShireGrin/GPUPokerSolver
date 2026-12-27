@@ -37,10 +37,20 @@ export interface SpotSetupPanelOptions {
   mount?: HTMLElement;
 }
 
+export interface LoadSpotPayload {
+  board: string;
+  pot: number;
+  effective_stack: number;
+  range_oop?: string;
+  range_ip?: string;
+  bet_sizes?: Partial<BetSizes>;
+}
+
 export interface SpotSetupPanelController {
   readonly element: HTMLElement;
   readonly client: SolverClient;
   render: (snapshot?: SolverTelemetrySnapshot) => void;
+  loadSpot: (spot: LoadSpotPayload) => void;
   destroy: () => void;
 }
 
@@ -959,10 +969,55 @@ export function createSpotSetupPanel(options: SpotSetupPanelOptions): SpotSetupP
     options.mount.appendChild(element);
   }
 
+  const loadSpot = (spot: LoadSpotPayload): void => {
+    const codes = spot.board
+      .split(/[\s,]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length === 2);
+    const nextBoard: (Card | null)[] = [null, null, null, null, null];
+    for (let i = 0; i < Math.min(codes.length, 5); i += 1) {
+      const found = getAllCards().find((card) => card.code.toLowerCase() === codes[i].toLowerCase());
+      if (found) {
+        nextBoard[i] = found;
+      }
+    }
+    state.board = nextBoard;
+    state.pickerTarget = nextBoard.findIndex((item) => item === null);
+    if (state.pickerTarget < 0) {
+      state.pickerTarget = 4;
+    }
+    if (Number.isFinite(spot.pot) && spot.pot > 0) {
+      state.pot = spot.pot;
+    }
+    if (Number.isFinite(spot.effective_stack) && spot.effective_stack > 0) {
+      state.effectiveStack = spot.effective_stack;
+    }
+    if (spot.bet_sizes) {
+      if (spot.bet_sizes.flop?.length) state.betSizes.flop = [...spot.bet_sizes.flop];
+      if (spot.bet_sizes.turn?.length) state.betSizes.turn = [...spot.bet_sizes.turn];
+      if (spot.bet_sizes.river?.length) state.betSizes.river = [...spot.bet_sizes.river];
+    }
+    const applyRange = (role: Role, text?: string): void => {
+      if (!text) return;
+      const parsed = tryParseRangeText(text, { keepZeroWeights: false });
+      if (parsed === null) return;
+      state[role].weights = { ...parsed };
+      state[role].presetId = '';
+      state[role].selectedHand = null;
+      syncRangeText(role);
+    };
+    applyRange('oop', spot.range_oop);
+    applyRange('ip', spot.range_ip);
+    state.drawerOpen = false;
+    state.action = { ...state.action, error: null, message: 'Spot loaded from Tourney Review.' };
+    render();
+  };
+
   return {
     element,
     client,
     render,
+    loadSpot,
     destroy: () => {
       unsubscribe();
       element.removeEventListener('click', onClick);
