@@ -3,7 +3,9 @@
 # GoCD deploy script for GPUPokerSolver.
 #
 # 1. Builds GPUPokerSolver natively (incremental qmake/make; ROCm/HIP stays on host).
-# 2. Builds and restarts ONLY the poker-companion and poker-web containers.
+# 2. Builds and restarts poker-solver, poker-companion, and poker-web containers
+#    (poker-solver bind-mounts ./build, ./src/resources, host ROCm, and host Qt6
+#    read-only and passes /dev/kfd + /dev/dri).
 #    postgres_db (texassolver_db) is never recreated or restarted.
 #
 # Usage:
@@ -22,7 +24,7 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 log "Native build (ci/build.sh)"
 bash "${REPO_ROOT}/ci/build.sh"
 
-log "Container deploy (poker-companion, poker-web)"
+log "Container deploy (poker-solver, poker-companion, poker-web)"
 command -v docker >/dev/null 2>&1 || die "docker is not installed or not on PATH"
 if docker compose version >/dev/null 2>&1; then
     COMPOSE=(docker compose)
@@ -42,7 +44,10 @@ if ! docker network inspect "${SHARED_NET}" >/dev/null 2>&1; then
 fi
 
 cd "${REPO_ROOT}"
+# Recreate poker-solver so it picks up the newly compiled build/GPUPokerSolver
+# binary immediately even when solver/Dockerfile itself did not change.
+"${COMPOSE[@]}" up -d --build --force-recreate --no-deps poker-solver
 "${COMPOSE[@]}" up -d --build --no-deps poker-companion poker-web
 
 log "Deploy finished"
-"${COMPOSE[@]}" ps poker-companion poker-web
+"${COMPOSE[@]}" ps poker-solver poker-companion poker-web
