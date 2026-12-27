@@ -22,41 +22,45 @@
   </div>
 
   <div class="explorer-content" data-explorer-content hidden>
-    <nav class="explorer-bar" aria-label="Action path and street controls">
-      <div class="explorer-bar__path">
-        <ol class="explorer-breadcrumb" data-breadcrumb></ol>
-        <div class="explorer-street" data-street-bar role="group" aria-label="Street"></div>
-      </div>
-      <div class="explorer-aggregate" data-aggregate-actions></div>
-    </nav>
+    <div class="explorer-layout">
+      <aside class="explorer-sidebar explorer-sidebar--tree" aria-label="Game tree">
+        <div class="explorer-tree-host" data-tree-host></div>
+      </aside>
 
-    <div class="explorer-chance" data-chance-strip hidden>
-      <div class="explorer-chance__head">
-        <span class="explorer-chance__title">Choose next board card</span>
-        <span class="explorer-chance__hint" data-chance-hint></span>
-      </div>
-      <div class="explorer-chance__grid" data-chance-grid role="group" aria-label="Available next board cards"></div>
-    </div>
+      <main class="explorer-center">
+        <nav class="explorer-bar" aria-label="Action path and street controls">
+          <div class="explorer-bar__path">
+            <ol class="explorer-breadcrumb" data-breadcrumb></ol>
+            <div class="explorer-street" data-street-bar role="group" aria-label="Street"></div>
+          </div>
+          <div class="explorer-aggregate" data-aggregate-actions></div>
+        </nav>
 
-    <div class="explorer-main">
-      <section class="explorer-heatmap-panel" aria-label="Strategy and EV heatmap">
-        <div class="explorer-panel-head">
-          <h2>Range Heatmap</h2>
-          <span class="explorer-chip" data-heatmap-status>Waiting for node</span>
+        <div class="explorer-chance" data-chance-strip hidden>
+          <div class="explorer-chance__head">
+            <span class="explorer-chance__title">Choose next board card</span>
+            <span class="explorer-chance__hint" data-chance-hint></span>
+          </div>
+          <div class="explorer-chance__grid" data-chance-grid role="group" aria-label="Available next board cards"></div>
         </div>
-        <div class="explorer-heatmap-host" data-heatmap-host></div>
-      </section>
 
-      <aside class="explorer-inspector" aria-label="Inspector">
+        <section class="explorer-heatmap-panel" aria-label="Strategy and EV heatmap">
+          <div class="explorer-panel-head">
+            <h2>Range Heatmap</h2>
+            <span class="explorer-chip" data-heatmap-status>Waiting for node</span>
+          </div>
+          <div class="explorer-heatmap-host" data-heatmap-host></div>
+        </section>
+      </main>
+
+      <aside class="explorer-sidebar explorer-sidebar--inspector" aria-label="Inspector">
         <div class="explorer-tabs" role="tablist" aria-label="Inspector sections">
           <button type="button" class="explorer-tab is-active" role="tab" aria-selected="true" data-tab="detail">Combo Detail</button>
           <button type="button" class="explorer-tab" role="tab" aria-selected="false" data-tab="lock">Node Lock</button>
         </div>
 
         <section class="explorer-tabpanel" role="tabpanel" data-tabpanel="detail">
-          <div class="explorer-detail" data-combo-detail>
-            <p class="explorer-placeholder">Select a hand class on the heatmap to inspect combo strategy.</p>
-          </div>
+          <div class="explorer-detail-host" data-combo-detail-host></div>
         </section>
 
         <section class="explorer-tabpanel" role="tabpanel" data-tabpanel="lock" hidden>
