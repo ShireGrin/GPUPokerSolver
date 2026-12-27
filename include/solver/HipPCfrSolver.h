@@ -22,6 +22,12 @@
 
 class HipPCfrSolver : public PCfrSolver {
     public:
+        // Sparse host->device upload of a single locked node's cumulative
+        // strategy values (global trainable offset + already-decoded floats).
+        struct LockedNodeUpload {
+            int global_offset = 0;
+            std::vector<float> values;
+        };
         HipPCfrSolver(
             std::shared_ptr<GameTree> tree,
             std::vector<PrivateCards> range1,
@@ -37,7 +43,8 @@ class HipPCfrSolver : public PCfrSolver {
             bool use_fp16,
             GpuLaunchOptions gpu_launch_options = {},
             GpuPrecisionConfig gpu_precision_config = GpuPrecisionConfig::fromFp16Toggle(true),
-            bool gpu_precision_config_set = false
+            bool gpu_precision_config_set = false,
+            int num_threads = 12
         );
         virtual ~HipPCfrSolver();
 
@@ -97,8 +104,8 @@ class HipPCfrSolver : public PCfrSolver {
         // multi-device path. Returns true only if ALL devices captured both
         // graphs; on failure partially created graphs are destroyed.
         bool captureMultiDeviceGraphs();
-        void copyToDevice();
-        void copyFromDevice();
+        // Uploads sparse locked-node cumulative strategies (see LockedNodeUpload).
+        void uploadLockedNodes(const std::vector<LockedNodeUpload>& uploads);
         void freeDeviceMemory();
         void syncStrategiesToCpuTree();
         void calculateEvs();
@@ -126,9 +133,10 @@ class HipPCfrSolver : public PCfrSolver {
         std::vector<std::pair<int, int>> h_levels; // {start_idx, num_nodes}
         int num_levels = 0;
 
-        // Host memory for regrets and strategies
-        std::vector<float> h_regrets;
-        std::vector<float> h_cum_strategies;
+        // Host memory: only the compact lock bitmap is kept on the host.
+        // Regrets/cumulative strategies live exclusively on the device and are
+        // zero-initialized via hip_memset_device (all supported GPU formats
+        // encode 0.0f as all-zero bytes). Locked nodes are uploaded sparsely.
         std::vector<uint8_t> h_locked;
 
         // M1: per-device buffers. M1 uses exactly one entry (device_id 0);

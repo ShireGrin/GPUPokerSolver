@@ -34,13 +34,18 @@ HipPCfrSolver::HipPCfrSolver(
         bool use_fp16,
         GpuLaunchOptions gpu_launch_options,
         GpuPrecisionConfig gpu_precision_config,
-        bool gpu_precision_config_set
+        bool gpu_precision_config_set,
+        int num_threads
         )
     : PCfrSolver(
                 tree, range1, range2, initial_board, compairer, deck,
                 iteration_number, false/*debug*/, print_interval, logfile, trainer,
                 Solver::MonteCarolAlg::NONE, 0/*warmup*/, accuracy,
-                true/*use_isomorphism*/, use_fp16/*use_halffloats*/, 12/*num_threads*/
+                true/*use_isomorphism*/,
+                // Compact GPU presets (fp16/bf16/fp8/mixed) also use compact
+                // half-float trainables on the CPU tree.
+                ((use_fp16 || (gpu_precision_config_set && gpu_precision_config.preset != GpuPrecisionPreset::FP32)) ? 2 : 0),
+                std::max(1, num_threads)
                 )
 {
 
@@ -262,8 +267,8 @@ void HipPCfrSolver::buildGpuStates() {
     }
     num_levels = h_levels.size();
 
-    h_regrets.resize(total_trainable_size, 0.0f);
-    h_cum_strategies.resize(total_trainable_size, 0.0f);
+    // No whole-tree host regrets/cum buffers: the device buffers are zeroed via
+    // hip_memset_device and locked nodes are uploaded sparsely in train().
     h_locked.resize((total_trainable_size + 7) / 8, 0);
 }
 
@@ -771,14 +776,8 @@ void HipPCfrSolver::allocateDeviceMemory() {
 
         if (dev.local_trainable_size > 0 && dev.trainable_base + dev.local_trainable_size <= total_trainable_size) {
             int n = dev.local_trainable_size;
-            {
-                std::vector<float> reg_slice(h_regrets.begin() + dev.trainable_base, h_regrets.begin() + dev.trainable_base + n);
-                std::vector<float> cum_slice(h_cum_strategies.begin() + dev.trainable_base, h_cum_strategies.begin() + dev.trainable_base + n);
-                std::vector<uint8_t> reg_storage = gpuHostFloatsToStorage(reg_slice, precision_.trainable_regrets);
-                std::vector<uint8_t> cum_storage = gpuHostFloatsToStorage(cum_slice, precision_.trainable_cum);
-                if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, reg_storage.data(), reg_storage.size(), device_id);
-                if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, cum_storage.data(), cum_storage.size(), device_id);
-            }
+            // Regrets/cum strategies were already zeroed by hip_memset_device above;
+            // all supported GPU formats encode 0.0f as all-zero bytes.
             // Build d_locked bit-by-bit from global h_locked (may be unaligned).
             std::vector<uint8_t> tmp_locked(local_locked_bytes, 0);
             for (int i = 0; i < n; ++i) {
@@ -949,82 +948,41 @@ void HipPCfrSolver::freeDeviceMemory() {
     refreshGpuTelemetrySnapshot(false);
 }
 
-void HipPCfrSolver::copyToDevice() {
-    if (device_buffers.empty()) return;
+void HipPCfrSolver::uploadLockedNodes(const std::vector<LockedNodeUpload>& uploads) {
+    if (device_buffers.empty() || uploads.empty()) return;
 
-    if (active_device_count == 1) {
-        auto& dev = device_buffers[0];
-        int device_id = dev.device_id;
+    for (const LockedNodeUpload& up : uploads) {
+        if (up.values.empty()) continue;
+        if (up.global_offset < 0 || up.global_offset >= total_trainable_size) continue;
 
-        std::vector<float> reg_slice(h_regrets.begin(), h_regrets.begin() + total_trainable_size);
-        std::vector<float> cum_slice(h_cum_strategies.begin(), h_cum_strategies.begin() + total_trainable_size);
-        std::vector<uint8_t> reg_storage = gpuHostFloatsToStorage(reg_slice, precision_.trainable_regrets);
-        std::vector<uint8_t> cum_storage = gpuHostFloatsToStorage(cum_slice, precision_.trainable_cum);
-        if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, reg_storage.data(), reg_storage.size(), device_id);
-        if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, cum_storage.data(), cum_storage.size(), device_id);
-        return;
-    }
-
-    // M2a multi-device: upload each device's regrets/cum slices in per-family formats.
-    for (int d = 0; d < active_device_count; ++d) {
-        DeviceBuffers& dev = device_buffers[d];
-        if (dev.local_trainable_size <= 0) continue;
-        int n = dev.local_trainable_size;
-        if (dev.trainable_base + n > total_trainable_size) n = total_trainable_size - dev.trainable_base;
-        if (n <= 0) continue;
-        if (!dev.d_regrets || !dev.d_cum_strategies) continue;
-        int device_id = dev.device_id;
-        hip_initialize_device(device_id);
-
-        std::vector<float> reg_slice(h_regrets.begin() + dev.trainable_base, h_regrets.begin() + dev.trainable_base + n);
-        std::vector<float> cum_slice(h_cum_strategies.begin() + dev.trainable_base, h_cum_strategies.begin() + dev.trainable_base + n);
-        std::vector<uint8_t> reg_storage = gpuHostFloatsToStorage(reg_slice, precision_.trainable_regrets);
-        std::vector<uint8_t> cum_storage = gpuHostFloatsToStorage(cum_slice, precision_.trainable_cum);
-        hip_copy_to_device(dev.d_regrets, reg_storage.data(), reg_storage.size(), device_id);
-        hip_copy_to_device(dev.d_cum_strategies, cum_storage.data(), cum_storage.size(), device_id);
-    }
-}
-
-void HipPCfrSolver::copyFromDevice() {
-    if (device_buffers.empty()) return;
-
-    if (active_device_count == 1) {
-        auto& dev = device_buffers[0];
-        int device_id = dev.device_id;
-        // Copy the final cumulative strategy weights back to the host (per-family format)
-        size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
-        std::vector<uint8_t> cum_storage(cum_bytes);
-        hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
-        std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)total_trainable_size, precision_.trainable_cum);
-#pragma omp parallel for schedule(static)
-        for (int i = 0; i < total_trainable_size; ++i) {
-            h_cum_strategies[i] = cum_host[i];
+        // Find the active device owning this global offset.
+        int owner = -1;
+        for (int d = 0; d < active_device_count; ++d) {
+            const DeviceBuffers& dev = device_buffers[d];
+            if (dev.local_trainable_size <= 0) continue;
+            if (up.global_offset >= dev.trainable_base &&
+                up.global_offset < dev.trainable_base + dev.local_trainable_size) {
+                owner = d;
+                break;
+            }
         }
-        return;
-    }
+        if (owner < 0) continue;
 
-    // M2a multi-device: gather each device's cum slice into the global host buffer.
-    for (int d = 0; d < active_device_count; ++d) {
-        DeviceBuffers& dev = device_buffers[d];
-        if (dev.local_trainable_size <= 0) continue;
-        int n = dev.local_trainable_size;
-        if (dev.trainable_base + n > total_trainable_size) n = total_trainable_size - dev.trainable_base;
-        if (n <= 0) continue;
+        DeviceBuffers& dev = device_buffers[owner];
         if (!dev.d_cum_strategies) continue;
-        int device_id = dev.device_id;
-        hip_initialize_device(device_id);
-        hip_sync_stream(dev.stream, device_id);
 
-        size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)n);
-        std::vector<uint8_t> cum_storage(cum_bytes);
-        hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
-        std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)n, precision_.trainable_cum);
-#pragma omp parallel for schedule(static)
-        for (int i = 0; i < n; ++i) {
-            h_cum_strategies[dev.trainable_base + i] = cum_host[i];
-        }
+        size_t local_off = (size_t)(up.global_offset - dev.trainable_base);
+        size_t max_elems = (size_t)dev.local_trainable_size - local_off;
+        size_t count = std::min(up.values.size(), max_elems);
+        if (count == 0) continue;
+
+        std::vector<uint8_t> storage = gpuHostFloatsToStorage(up.values.data(), count, precision_.trainable_cum);
+        size_t byte_off = gpuBufferBytes(precision_.trainable_cum, local_off);
+        hip_initialize_device(dev.device_id);
+        hip_copy_to_device((uint8_t*)dev.d_cum_strategies + byte_off, storage.data(), storage.size(), dev.device_id);
     }
 }
+
 
 void HipPCfrSolver::train() {
     std::vector<std::vector<PrivateCards>> player_privates(this->player_number);
@@ -1087,18 +1045,18 @@ void HipPCfrSolver::train() {
 
     // BUILD HIP GRAPH via stream capture
     if (!dev.graph_created) {
-        // Initial locks sync
-        std::fill(h_regrets.begin(), h_regrets.end(), 0.0f);
-        std::fill(h_cum_strategies.begin(), h_cum_strategies.end(), 0.0f);
+        // Initial locks sync: zero device regrets/cum, then upload only the
+        // (few) locked nodes sparsely. No whole-tree host buffers.
+        hip_memset_device(dev.d_regrets, 0, gpuBufferBytes(precision_.trainable_regrets, (size_t)std::max(1, total_trainable_size)), device_id);
+        hip_memset_device(dev.d_cum_strategies, 0, gpuBufferBytes(precision_.trainable_cum, (size_t)std::max(1, total_trainable_size)), device_id);
         std::fill(h_locked.begin(), h_locked.end(), 0);
 
-        bool has_locks = false;
+        std::vector<LockedNodeUpload> lock_uploads;
         for (auto const& [key, my_idx] : action_state_map) {
             ActionNode* action_node = key.first;
             int deal = key.second;
             auto trainable = action_node->getTrainable(deal, true, this->use_halffloats);
             if (trainable && trainable->isLocked()) {
-                has_locks = true;
                 int offset = h_states[my_idx].trainable_offset;
                 int action_count = unpack_action_count(h_states[my_idx].packed);
                 int range_size = h_states[my_idx].range_size;
@@ -1106,21 +1064,24 @@ void HipPCfrSolver::train() {
                 const auto& locked_mask = trainable->getLockedMask();
                 const auto& locked_strat = trainable->getAverageStrategy();
 
+                LockedNodeUpload up;
+                up.global_offset = offset;
+                up.values.assign((size_t)action_count * (size_t)range_size, 0.0f);
                 for (int p = 0; p < range_size; ++p) {
                     if (locked_mask.empty() || locked_mask[p]) {
                         for (int a = 0; a < action_count; ++a) {
                             int idx = offset + a * range_size + p;
+                            if (idx < 0 || idx >= total_trainable_size) continue;
                             h_locked[idx >> 3] |= (1 << (idx & 7));
-                            h_cum_strategies[idx] = locked_strat[a * range_size + p];
+                            up.values[(size_t)a * (size_t)range_size + (size_t)p] = locked_strat[a * range_size + p];
                         }
                     }
                 }
+                lock_uploads.push_back(std::move(up));
             }
         }
 
-        if (has_locks) {
-            copyToDevice();
-        }
+        uploadLockedNodes(lock_uploads);
         hip_copy_to_device(dev.d_locked, h_locked.data(), (total_trainable_size + 7) / 8, device_id);
 
         hipStreamBeginCapture(dev.stream, hipStreamCaptureModeGlobal);
@@ -1459,37 +1420,44 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         if (dev.d_leaf_utilities && leaf_bytes > 0) hip_memset_device(dev.d_leaf_utilities, 0, leaf_bytes, dev.device_id);
     }
 
-    // Initial locks sync (mirrors single-device setup).
-    std::fill(h_regrets.begin(), h_regrets.end(), 0.0f);
-    std::fill(h_cum_strategies.begin(), h_cum_strategies.end(), 0.0f);
+    // Initial locks sync (mirrors single-device setup): zero per-device
+    // regrets/cum, then sparse locked-node uploads.
+    for (int d = 0; d < active_device_count; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        if (dev.local_trainable_size <= 0) continue;
+        hip_initialize_device(dev.device_id);
+        if (dev.d_regrets) hip_memset_device(dev.d_regrets, 0, gpuBufferBytes(precision_.trainable_regrets, (size_t)std::max(1, dev.local_trainable_size)), dev.device_id);
+        if (dev.d_cum_strategies) hip_memset_device(dev.d_cum_strategies, 0, gpuBufferBytes(precision_.trainable_cum, (size_t)std::max(1, dev.local_trainable_size)), dev.device_id);
+    }
     std::fill(h_locked.begin(), h_locked.end(), 0);
-    bool has_locks = false;
+    std::vector<LockedNodeUpload> lock_uploads;
     for (auto const& [key, my_idx] : action_state_map) {
         ActionNode* action_node = key.first;
         int deal = key.second;
         auto trainable = action_node->getTrainable(deal, true, this->use_halffloats);
         if (trainable && trainable->isLocked()) {
-            has_locks = true;
             int offset = h_states[my_idx].trainable_offset;
             int action_count = unpack_action_count(h_states[my_idx].packed);
             int range_size = h_states[my_idx].range_size;
             const auto& locked_mask = trainable->getLockedMask();
             const auto& locked_strat = trainable->getAverageStrategy();
+            LockedNodeUpload up;
+            up.global_offset = offset;
+            up.values.assign((size_t)action_count * (size_t)range_size, 0.0f);
             for (int p = 0; p < range_size; ++p) {
                 if (locked_mask.empty() || locked_mask[p]) {
                     for (int a = 0; a < action_count; ++a) {
                         int idx = offset + a * range_size + p;
                         if (idx < 0 || idx >= total_trainable_size) continue;
                         h_locked[idx >> 3] |= (1 << (idx & 7));
-                        h_cum_strategies[idx] = locked_strat[a * range_size + p];
+                        up.values[(size_t)a * (size_t)range_size + (size_t)p] = locked_strat[a * range_size + p];
                     }
                 }
             }
+            lock_uploads.push_back(std::move(up));
         }
     }
-    if (has_locks) {
-        copyToDevice();
-    }
+    uploadLockedNodes(lock_uploads);
 
     // Upload per-device locked bit slices (bit-by-bit; base may be unaligned).
     for (int d = 0; d < active_device_count; ++d) {
@@ -2270,81 +2238,87 @@ void HipPCfrSolver::printExpectedVramUsage() {
 void HipPCfrSolver::syncStrategiesToCpuTree() {
     if (device_buffers.empty()) return;
 
-    if (active_device_count == 1) {
-        DeviceBuffers& dev = device_buffers[0];
+    // Sync all active device streams first.
+    for (int d = 0; d < active_device_count; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        hip_initialize_device(dev.device_id);
+        hip_sync_stream(dev.stream, dev.device_id);
+    }
+
+    // Flatten action entries once (metadata only, no full-tree float buffers).
+    struct ActionEntry {
+        ActionNode* node;
+        int deal;
+        int trainable_offset;
+        int action_count;
+        int range_size;
+    };
+    std::vector<ActionEntry> entries;
+    entries.reserve(action_state_map.size());
+    for (const auto& kv : action_state_map) {
+        int state_idx = kv.second;
+        entries.push_back(ActionEntry{
+            kv.first.first,
+            kv.first.second,
+            h_states[state_idx].trainable_offset,
+            unpack_action_count(h_states[state_idx].packed),
+            h_states[state_idx].range_size});
+    }
+
+    float max_cs = -999.0f, min_cs = 999.0f;
+    long long non_zero_count = 0;
+    long long total_scanned = 0;
+
+    // Stream one active device at a time: its compressed cum buffer is the only
+    // device-wide host allocation live, and it is freed before moving on.
+    for (int d = 0; d < active_device_count; ++d) {
+        DeviceBuffers& dev = device_buffers[d];
+        if (dev.local_trainable_size <= 0 || !dev.d_cum_strategies) continue;
         int device_id = dev.device_id;
-        // 1. Copy the final cumulative strategy weights back to the host (per-family format)
-        {
-            size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
-            std::vector<uint8_t> cum_storage(cum_bytes);
-            hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
-            std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)total_trainable_size, precision_.trainable_cum);
-#pragma omp parallel for schedule(static)
-            for (int i = 0; i < total_trainable_size; ++i) {
-                h_cum_strategies[i] = cum_host[i];
-            }
-        }
-    } else {
-        // M2a multi-device: sync all streams, then gather each device slice into
-        // the global host buffer. CPU tree writeback below is unchanged.
-        for (int d = 0; d < active_device_count; ++d) {
-            DeviceBuffers& dev = device_buffers[d];
-            hip_initialize_device(dev.device_id);
-            hip_sync_stream(dev.stream, dev.device_id);
-        }
-        for (int d = 0; d < active_device_count; ++d) {
-            DeviceBuffers& dev = device_buffers[d];
-            if (dev.local_trainable_size <= 0) continue;
-            int n = dev.local_trainable_size;
-            if (dev.trainable_base + n > total_trainable_size) n = total_trainable_size - dev.trainable_base;
-            if (n <= 0) continue;
-            if (!dev.d_cum_strategies) continue;
-            int device_id = dev.device_id;
-            {
-                size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)n);
-                std::vector<uint8_t> cum_storage(cum_bytes);
-                hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
-                std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)n, precision_.trainable_cum);
-#pragma omp parallel for schedule(static)
-                for (int i = 0; i < n; ++i) {
-                    h_cum_strategies[dev.trainable_base + i] = cum_host[i];
-                }
-            }
-        }
-    }
+        int dev_begin = dev.trainable_base;
+        int dev_end = std::min(total_trainable_size, dev.trainable_base + dev.local_trainable_size);
+        if (dev_end <= dev_begin) continue;
+        int n = dev_end - dev_begin;
+        hip_initialize_device(device_id);
 
-    // DEBUG PRINT (Only if debug is enabled, parallelized)
-    if (this->debug) {
-        float max_cs = -999.0f, min_cs = 999.0f;
-        int non_zero_count = 0;
-#pragma omp parallel for reduction(max:max_cs) reduction(min:min_cs) reduction(+:non_zero_count) schedule(static)
-        for (int i = 0; i < (int)h_cum_strategies.size(); ++i) {
-            float val = h_cum_strategies[i];
-            if (val > max_cs) max_cs = val;
-            if (val < min_cs) min_cs = val;
-            if (val != 0.0f) non_zero_count++;
-        }
-        qDebug().noquote() << "DEBUG SYNC: h_cum_strategies stats: max=" << max_cs << ", min=" << min_cs << ", non-zero count=" << non_zero_count << "/" << total_trainable_size;
-    }
+        size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)n);
+        std::vector<uint8_t> cum_storage(cum_bytes);
+        hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
 
-    // 2. Write flat cumulative strategies back to their corresponding ActionNode trainables in parallel
-    std::vector<std::pair<std::pair<ActionNode*, int>, int>> entries(action_state_map.begin(), action_state_map.end());
 #pragma omp parallel for schedule(dynamic)
-    for (size_t idx = 0; idx < entries.size(); ++idx) {
-        const auto& entry = entries[idx];
-        ActionNode* action_node = entry.first.first;
-        int deal = entry.first.second;
-        int state_idx = entry.second;
-        int trainable_offset = h_states[state_idx].trainable_offset;
-        int action_count = unpack_action_count(h_states[state_idx].packed);
-        int range_size = h_states[state_idx].range_size;
-
-        auto trainable = action_node->getTrainable(deal, true, this->use_halffloats); // Match solver's precision format on CPU
-        if (trainable) {
-            std::vector<float> cum_strat(action_count * range_size);
-            std::memcpy(cum_strat.data(), &h_cum_strategies[trainable_offset], action_count * range_size * sizeof(float));
-            trainable->setCumRegrets(cum_strat);
+        for (size_t idx = 0; idx < entries.size(); ++idx) {
+            const ActionEntry& entry = entries[idx];
+            int trainable_offset = entry.trainable_offset;
+            if (trainable_offset < dev_begin || trainable_offset >= dev_end) continue;
+            size_t count = (size_t)entry.action_count * (size_t)entry.range_size;
+            if (count == 0) continue;
+            size_t local_off = (size_t)(trainable_offset - dev_begin);
+            if (local_off + count > (size_t)n) continue;
+            size_t byte_off = gpuBufferBytes(precision_.trainable_cum, local_off);
+            std::vector<float> cum_strat = gpuStorageToHostFloats(
+                cum_storage.data() + byte_off, count, precision_.trainable_cum);
+            auto trainable = entry.node->getTrainable(entry.deal, true, this->use_halffloats);
+            if (trainable) {
+                trainable->setCumRegrets(cum_strat);
+            }
         }
+
+        // Cheap debug stats over this device's compressed slice only.
+        if (this->debug) {
+            std::vector<float> dev_floats = gpuStorageToHostFloats(cum_storage.data(), (size_t)n, precision_.trainable_cum);
+            for (int i = 0; i < n; ++i) {
+                float val = dev_floats[i];
+                if (val > max_cs) max_cs = val;
+                if (val < min_cs) min_cs = val;
+                if (val != 0.0f) non_zero_count++;
+            }
+            total_scanned += n;
+        }
+    }
+
+    if (this->debug) {
+        qDebug().noquote() << "DEBUG SYNC: cum strategies stats: max=" << max_cs << ", min=" << min_cs
+                           << ", non-zero count=" << non_zero_count << "/" << total_scanned;
     }
 }
 

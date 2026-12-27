@@ -198,6 +198,7 @@ void PokerSolver::buildSolverOnly(string p1_range, string p2_range, string board
                     , gpu_launch_options
                     , gpu_precision_config
                     , gpu_precision_config_set
+                    , threads
                     );
             #else
             // Fallback: If they select GPU in the UI but the binary was compiled without GPU support
