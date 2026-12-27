@@ -47,6 +47,10 @@ private:
     int dump_rounds = 1;
     SolverEngine engine;
     GpuLaunchOptions gpu_launch_options;
+    // Variable per-buffer precision. gpu_precision_config_set defaults to false
+    // so `set_use_fp16`-only scripts keep the legacy toggle behaviour.
+    GpuPrecisionConfig gpu_precision_config = GpuPrecisionConfig::fromFp16Toggle(false);
+    bool gpu_precision_config_set = false;
     shared_ptr<GameTreeBuildingSettings> gtbs;
 
     void printNodeIds(const shared_ptr<GameTreeNode>& node, int depth);

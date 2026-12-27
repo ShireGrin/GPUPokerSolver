@@ -172,6 +172,20 @@ MainWindow::MainWindow(QWidget *parent) :
     }
 #endif
 
+    // Precision selector: per-buffer GPU storage format preset (default FP32 so
+    // existing behaviour is preserved). Only meaningful for the HIP engine.
+    {
+        QComboBox* precisionBox = this->ui->gpuPrecisionComboBox;
+        if (precisionBox) {
+            precisionBox->addItem(tr("fp32"), static_cast<int>(GpuPrecisionPreset::FP32));
+            precisionBox->addItem(tr("bf16"), static_cast<int>(GpuPrecisionPreset::BF16));
+            precisionBox->addItem(tr("fp16"), static_cast<int>(GpuPrecisionPreset::FP16));
+            precisionBox->addItem(tr("mixed_fp8"), static_cast<int>(GpuPrecisionPreset::MIXED_COMPACT));
+            precisionBox->addItem(tr("fp8"), static_cast<int>(GpuPrecisionPreset::FP8_COMPACT));
+            precisionBox->setCurrentIndex(0);
+        }
+    }
+
     // Layout note: gpuStatusLabel lives in the status bar; gpuModeRow lives in
     // groupBox_7's Solver Options layout (never in the central root layout).
     // M3: code-only read-only GPU status label (no .ui edit, no new controls).
@@ -323,7 +337,7 @@ MainWindow::MainWindow(QWidget *parent) :
             this, [this](int index){
         SolverEngine selectedSolver = static_cast<SolverEngine>(this->ui->solverTypeComboBox->itemData(index).toInt());
         bool isHip = (selectedSolver == SolverEngine::GPU_HIP);
-        this->ui->gpuFp16CheckBox->setVisible(isHip);
+        if (this->ui->gpuPrecisionComboBox) this->ui->gpuPrecisionComboBox->setVisible(isHip);
         if (this->gpuModeRow) this->gpuModeRow->setVisible(isHip);
     });
     // Trigger it once to set initial state
@@ -927,7 +941,10 @@ void MainWindow::on_buildTreeButtom_clicked()
     qSolverJob->use_isomorphism = this->ui->useIsoCheck->isChecked();
     qSolverJob->use_halffloats =  this->ui->useHalfFloats_box->currentIndex();
     if (this->ui->solverTypeComboBox->currentData().toInt() == static_cast<int>(SolverEngine::GPU_HIP)) {
-        qSolverJob->use_halffloats = this->ui->gpuFp16CheckBox->isChecked() ? 2 : 0;
+        GpuPrecisionPreset preset = static_cast<GpuPrecisionPreset>(this->ui->gpuPrecisionComboBox->currentData().toInt());
+        qSolverJob->gpuPrecisionConfig = GpuPrecisionConfig::fromPreset(preset);
+        qSolverJob->gpuPrecisionConfigSet = true;
+        qSolverJob->use_halffloats = (preset == GpuPrecisionPreset::FP32) ? 0 : 2;
     }
 
     StreetSetting gbs_flop_ip = StreetSetting(sizes_convert(ui->flop_ip_bet->text()),
@@ -1095,7 +1112,8 @@ void MainWindow::on_estimateMemoryButtom_clicked()
     }
     int use_halffloats = this->ui->useHalfFloats_box->currentIndex();
     if (this->ui->solverTypeComboBox->currentData().toInt() == static_cast<int>(SolverEngine::GPU_HIP)) {
-        use_halffloats = this->ui->gpuFp16CheckBox->isChecked() ? 2 : 0;
+        GpuPrecisionPreset preset = static_cast<GpuPrecisionPreset>(this->ui->gpuPrecisionComboBox->currentData().toInt());
+        use_halffloats = (preset == GpuPrecisionPreset::FP32) ? 0 : 2;
         // Phase 1 Optimization: GPU no longer uses d_strategies, reducing trainable buffers by 33%
         memory_float = (long long)((double)memory_float * (2.0 / 3.0));
     }
@@ -1406,7 +1424,10 @@ void MainWindow::on_loadSolveButton_clicked()
         this->qSolverJob->use_isomorphism = this->ui->useIsoCheck->isChecked();
         this->qSolverJob->use_halffloats =  this->ui->useHalfFloats_box->currentIndex();
         if (this->ui->solverTypeComboBox->currentData().toInt() == static_cast<int>(SolverEngine::GPU_HIP)) {
-            this->qSolverJob->use_halffloats = this->ui->gpuFp16CheckBox->isChecked() ? 2 : 0;
+            GpuPrecisionPreset preset = static_cast<GpuPrecisionPreset>(this->ui->gpuPrecisionComboBox->currentData().toInt());
+            this->qSolverJob->gpuPrecisionConfig = GpuPrecisionConfig::fromPreset(preset);
+            this->qSolverJob->gpuPrecisionConfigSet = true;
+            this->qSolverJob->use_halffloats = (preset == GpuPrecisionPreset::FP32) ? 0 : 2;
         }
 
         int threads = this->ui->threadsText->text().toInt();

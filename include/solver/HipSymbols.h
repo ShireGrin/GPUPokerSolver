@@ -34,10 +34,18 @@ extern "C" {
     void* hip_allocate_pinned_host(size_t size);
     void hip_free_pinned_host(void* ptr);
 
+    // Per-buffer-family precision launchers. Each argument buffer family is
+    // decoded independently with the matching on-device codec, so a buffer may
+    // be FP32 / FP16 / BF16 / FP8-E5M2 while its neighbours use other formats.
+    // Only the format tuples emitted by the supported GpuPrecisionPreset values
+    // (fp32 / bf16 / fp16 / mixed_fp8 / fp8) are instantiated; passing any other
+    // tuple prints a diagnostic and skips the launch (no silent miscompute).
+
     void hip_launch_forward_pass(
         const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
         void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
-        int range1_size, int range2_size, GpuStorageFormat format,
+        int range1_size, int range2_size,
+        GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
         const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
         const uint8_t* locked, hipStream_t stream);
 
@@ -47,14 +55,18 @@ extern "C" {
         const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
         int range1_size, int range2_size,
         const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-        const float* dcfr_coeffs, GpuStorageFormat format, const uint8_t* locked, hipStream_t stream);
+        const float* dcfr_coeffs,
+        GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
+        GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt,
+        const uint8_t* locked, hipStream_t stream);
 
     void hip_launch_showdown_pass(
         const GpuState* states, int n_sd,
         const ShowdownPrecalc* showdowns, const GpuShowdownComb* combs,
         const void* reach_probs, void* leaf_utilities,
         int range1_size, int range2_size,
-        float win_payoff, float lose_payoff, int level_start, GpuStorageFormat format, hipStream_t stream
+        float win_payoff, float lose_payoff, int level_start,
+        GpuStorageFormat reach_fmt, GpuStorageFormat leaf_fmt, hipStream_t stream
     );
 
     void hip_launch_terminal_pass(
@@ -63,8 +75,16 @@ extern "C" {
         int range1_size, int range2_size,
         const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
         const int* p0_to_p1_map, const int* p1_to_p0_map,
-        GpuStorageFormat format, hipStream_t stream
+        GpuStorageFormat reach_fmt, GpuStorageFormat leaf_fmt, hipStream_t stream
     );
+
+    // Human-readable diagnostic helper for an unsupported format tuple (used by
+    // the launchers; safe to call from host code). Writes a short message into
+    // `buf` and returns it.
+    const char* hip_describe_unsupported_formats(
+        const char* launcher, GpuStorageFormat f0, GpuStorageFormat f1,
+        GpuStorageFormat f2, GpuStorageFormat f3, GpuStorageFormat f4,
+        char* buf, size_t buf_len);
 
 #ifdef __cplusplus
 }

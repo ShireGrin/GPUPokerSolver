@@ -1016,12 +1016,12 @@
                                                         </widget>
                                                     </item>
                                                     <item>
-                                                        <widget class="QCheckBox" name="gpuFp16CheckBox">
-                                                            <property name="text">
-                                                                <string>GPU FP16</string>
-                                                            </property>
+                                                        <widget class="QComboBox" name="gpuPrecisionComboBox">
                                                             <property name="visible">
                                                                 <bool>false</bool>
+                                                            </property>
+                                                            <property name="toolTip">
+                                                                <string>Per-buffer GPU storage precision. fp32 = max accuracy, bf16 = overflow-safe 2B, fp16 = legacy toggle, mixed_fp8 = BF16 regrets + FP8 cum/reach, fp8 = max VRAM savings.</string>
                                                             </property>
                                                         </widget>
                                                     </item>

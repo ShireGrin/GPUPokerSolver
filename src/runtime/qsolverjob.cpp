@@ -168,7 +168,9 @@ void QSolverJob::solving(){
                 this->use_halffloats,
                 this->thread_number,
                 this->engineType,
-                this->gpuLaunchOptions
+                this->gpuLaunchOptions,
+                this->gpuPrecisionConfig,
+                this->gpuPrecisionConfigSet
             );
             this->reapplyLockedStrategies();
             this->ps_holdem.train();
@@ -187,7 +189,9 @@ void QSolverJob::solving(){
                 this->use_halffloats,
                 this->thread_number,
                 this->engineType,
-                this->gpuLaunchOptions
+                this->gpuLaunchOptions,
+                this->gpuPrecisionConfig,
+                this->gpuPrecisionConfigSet
             );
             this->reapplyLockedStrategies();
             this->ps_shortdeck.train();

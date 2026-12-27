@@ -3,8 +3,10 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 #include <include/solver/GpuTypes.h>
+#include <include/solver/GpuPrecision.h>
 #include <include/solver/HipSymbols.h>
 #include <cstdio>
+#include <cstring>
 #include <iostream>
 #include <cmath>
 
@@ -15,166 +17,189 @@ __device__ inline bool is_locked(const uint8_t* locked_bits, int idx) {
     return (locked_bits[idx >> 3] >> (idx & 7)) & 1;
 }
 
-template<typename T>
+// ----------------------------------------------------------------------------
+// FORMAT-TAG DEVICE CODECS
+//
+// Every stored element is decoded/encoded through a GpuFmtTag<Format>
+// specialization. The algorithms mirror the host-side reference codecs in
+// GpuPrecision.h exactly (BF16 = top 16 bits of the float with round-to-nearest-
+// even; FP8-E5M2 = 1/5/2 fields with subnormal preservation and a finite-max
+// clamp), so host<->device round trips are bit-stable. Everything is portable
+// integer bit manipulation: NO arch-specific FP8/BF16 hardware intrinsics, so
+// it compiles on every ROCm target.
+// ----------------------------------------------------------------------------
 
-__device__ inline float read_val(const T* arr, int idx) {
+template<GpuStorageFormat Fmt>
+struct GpuFmtTag;
 
-    return (sizeof(T) == 2) ? __half2float(((const __half*)arr)[idx]) : ((const float*)arr)[idx];
-
-}
-
-
-
-template<typename T>
-
-__device__ inline void write_val(T* arr, int idx, float val) {
-
-    if (sizeof(T) == 2) {
-
-        ((__half*)arr)[idx] = __float2half(val);
-
-    } else {
-
-        ((float*)arr)[idx] = val;
-
+// --- FP32 -------------------------------------------------------------------
+template<>
+struct GpuFmtTag<GPU_STORAGE_FP32> {
+    typedef float ElemT;
+    __device__ static inline float load(const void* base, int idx) {
+        return ((const float*)base)[idx];
     }
-
-}
-
-
-
-extern "C" {
-
-    bool hip_initialize_device(int device) { hipError_t err = hipSetDevice(device); return err == hipSuccess; }
-
-    // M0: enumerate HIP devices. Does NOT change the current device selection
-    // (hip_initialize_device now selects the requested device explicitly).
-    int hip_get_device_count() {
-        int count = 0;
-        hipError_t err = hipGetDeviceCount(&count);
-        if (err != hipSuccess) return -1;
-        return count;
+    __device__ static inline void store(void* base, int idx, float v) {
+        ((float*)base)[idx] = v;
     }
+};
 
-    bool hip_get_device_info(int device_index, char* name, size_t name_len,
-                             char* gcn_arch, size_t arch_len, size_t* vram_bytes) {
-        if (device_index < 0) return false;
-        hipDeviceProp_t prop;
-        hipError_t err = hipGetDeviceProperties(&prop, device_index);
-        if (err != hipSuccess) return false;
-        if (name && name_len > 0) {
-            snprintf(name, name_len, "%s", prop.name);
-        }
-        if (gcn_arch && arch_len > 0) {
-            snprintf(gcn_arch, arch_len, "%s", prop.gcnArchName);
-        }
-        if (vram_bytes) {
-            *vram_bytes = (size_t)prop.totalGlobalMem;
-        }
-        return true;
+// --- FP16 (IEEE-754 binary16) ----------------------------------------------
+template<>
+struct GpuFmtTag<GPU_STORAGE_FP16> {
+    typedef uint16_t ElemT;
+    __device__ static inline float load(const void* base, int idx) {
+        return __half2float(((const __half*)base)[idx]);
     }
-
-    void* hip_allocate_device(size_t size, int device) {
-        void* ptr = nullptr;
-        hipError_t serr = hipSetDevice(device);
-        if (serr != hipSuccess) {
-            printf("hipSetDevice(%d) failed in hip_allocate_device! Error %d\n", device, (int)serr);
-            return nullptr;
-        }
-        hipError_t err = hipMalloc(&ptr, size);
-        if (err != hipSuccess) {
-            printf("GPU Memory Allocation Failed for %zu bytes! Error %d\n", size, (int)err);
-        }
-        return ptr;
+    __device__ static inline void store(void* base, int idx, float v) {
+        ((__half*)base)[idx] = __float2half(v);
     }
+};
 
-    void hip_free_device(void* ptr, int device) {
-        if (!ptr) return;
-        hipError_t serr = hipSetDevice(device);
-        if (serr != hipSuccess) {
-            printf("hipSetDevice(%d) failed in hip_free_device! Error %d\n", device, (int)serr);
-            return;
-        }
-        hipFree(ptr);
+// --- BF16 (bfloat16: top 16 bits of IEEE-754 float, round-to-nearest-even) --
+template<>
+struct GpuFmtTag<GPU_STORAGE_BF16> {
+    typedef uint16_t ElemT;
+    __device__ static inline float load(const void* base, int idx) {
+        uint32_t bits = (uint32_t)((const uint16_t*)base)[idx] << 16;
+        float v;
+        memcpy(&v, &bits, sizeof(float));
+        return v;
     }
-
-    void hip_copy_to_device(void* dst, const void* src, size_t size, int device) {
-        hipError_t serr = hipSetDevice(device);
-        if (serr != hipSuccess) {
-            printf("hipSetDevice(%d) failed in hip_copy_to_device! Error %d\n", device, (int)serr);
-            return;
+    __device__ static inline void store(void* base, int idx, float v) {
+        uint32_t bits;
+        memcpy(&bits, &v, sizeof(uint32_t));
+        // Preserve NaN (do not let rounding turn it into +/-inf).
+        uint32_t exp = (bits >> 23) & 0xFFu;
+        uint32_t mant = bits & 0x7FFFFFu;
+        uint16_t out;
+        if (exp == 0xFFu && mant != 0) {
+            out = (uint16_t)((bits >> 16) | 0x0040u);
+        } else {
+            // Round-to-nearest-even on the discarded 16 bits.
+            uint32_t lsb = (bits >> 16) & 1u;
+            bits += 0x7FFFu + lsb;
+            out = (uint16_t)(bits >> 16);
         }
-        hipMemcpy(dst, src, size, hipMemcpyHostToDevice);
+        ((uint16_t*)base)[idx] = out;
     }
+};
 
-    void hip_copy_to_host(void* dst, const void* src, size_t size, int device) {
-        hipError_t serr = hipSetDevice(device);
-        if (serr != hipSuccess) {
-            printf("hipSetDevice(%d) failed in hip_copy_to_host! Error %d\n", device, (int)serr);
-            return;
+// --- FP8 E5M2 (1 sign, 5 exp bias 15, 2 mantissa) ---------------------------
+template<>
+struct GpuFmtTag<GPU_STORAGE_FP8_E5M2> {
+    typedef uint8_t ElemT;
+    __device__ static inline float load(const void* base, int idx) {
+        const uint8_t fp8 = ((const uint8_t*)base)[idx];
+        const uint32_t sign = (fp8 >> 7) & 1u;
+        const uint32_t e5 = (fp8 >> 2) & 0x1Fu;
+        const uint32_t m2 = fp8 & 0x3u;
+        float value;
+        if (e5 == 0x1Fu) {
+            if (m2 != 0) {
+                uint32_t bits = (sign << 31) | 0x7F800000u | (m2 << 21);
+                memcpy(&value, &bits, sizeof(float));
+                return value;
+            }
+            uint32_t bits = (sign << 31) | 0x7F800000u;  // +/- inf
+            memcpy(&value, &bits, sizeof(float));
+            return value;
         }
-        hipMemcpy(dst, src, size, hipMemcpyDeviceToHost);
-    }
-
-    void hip_memset_device(void* ptr, int value, size_t size, int device) {
-        hipError_t serr = hipSetDevice(device);
-        if (serr != hipSuccess) {
-            printf("hipSetDevice(%d) failed in hip_memset_device! Error %d\n", device, (int)serr);
-            return;
+        if (e5 == 0) {
+            value = ((float)m2 / 4.0f) * 0.00006103515625f;  // (m2/4) * 2^-14
+            return sign ? -value : value;
         }
-        hipMemset(ptr, value, size);
+        const int exponent = (int)e5 - 15;
+        const uint32_t exp_bits = (uint32_t)(exponent + 127) << 23;
+        float scale;
+        memcpy(&scale, &exp_bits, sizeof(float));
+        value = (1.0f + (float)m2 / 4.0f) * scale;
+        return sign ? -value : value;
     }
+    __device__ static inline void store(void* base, int idx, float value) {
+        uint32_t bits;
+        memcpy(&bits, &value, sizeof(uint32_t));
+        const uint32_t sign = (bits >> 31) & 1u;
+        const uint32_t exp = (bits >> 23) & 0xFFu;
+        const uint32_t mant = bits & 0x7FFFFFu;
 
-    // M2a: device-aware stream synchronisation + pinned host staging helpers.
-    void hip_sync_stream(hipStream_t stream, int device) {
-        hipError_t serr = hipSetDevice(device);
-        if (serr != hipSuccess) {
-            printf("hipSetDevice(%d) failed in hip_sync_stream! Error %d\n", device, (int)serr);
-            return;
+        uint8_t out;
+        if (exp == 0xFFu && mant != 0) {
+            out = (uint8_t)((sign << 7) | 0x7Fu);  // canonical NaN
+        } else if (exp == 0xFFu) {
+            out = (uint8_t)((sign << 7) | 0x7Cu);  // infinity
+        } else {
+            const int32_t unbiased = (int32_t)exp - 127;
+            if (unbiased > 15 || (unbiased == 15 && mant > 0x600000u)) {
+                // Overflow: clamp to the finite max (57344 = 1.75 * 2^15).
+                out = (uint8_t)((sign << 7) | 0x7Bu);
+            } else if (unbiased >= -14) {
+                const uint32_t e5 = (uint32_t)(unbiased + 15);
+                uint32_t m2 = (mant >> 21) & 0x3u;
+                const uint32_t rem = mant & 0x1FFFFFu;
+                const uint32_t halfway = 0x100000u;
+                if (rem > halfway || (rem == halfway && (m2 & 1u))) {
+                    m2 += 1u;
+                    if (m2 > 0x3u) {  // mantissa carry into the exponent
+                        m2 = 0u;
+                        uint32_t e_inc = e5 + 1u;
+                        if (e_inc >= 31u) {  // rounded into inf -> clamp to finite max
+                            out = (uint8_t)((sign << 7) | 0x7Bu);
+                            ((uint8_t*)base)[idx] = out;
+                            return;
+                        }
+                        out = (uint8_t)((sign << 7) | (e_inc << 2) | m2);
+                        ((uint8_t*)base)[idx] = out;
+                        return;
+                    }
+                }
+                out = (uint8_t)((sign << 7) | (e5 << 2) | m2);
+            } else if (unbiased < -16) {
+                out = (uint8_t)(sign << 7);  // underflow -> +/-0
+            } else {
+                // Subnormal region: value = m * 2^-14 with 3 fractional bits.
+                const uint32_t full = mant | 0x800000u;  // 24-bit value in [1,2)
+                const int shift = (-14 - unbiased) + 21;
+                uint32_t sub = 0;
+                if (shift <= 0) {
+                    sub = full << (-shift);
+                } else {
+                    sub = full >> shift;
+                    const uint32_t rem = (shift >= 32) ? 0u : (full & ((1u << shift) - 1u));
+                    const uint32_t halfway = (shift >= 32 || shift <= 0) ? 0u : (1u << (shift - 1));
+                    if (shift < 32 && (rem > halfway || (rem == halfway && (sub & 1u)))) {
+                        sub += 1u;
+                    }
+                }
+                if (sub >= 4u) {
+                    out = (uint8_t)((sign << 7) | (1u << 2));  // promote to smallest normal 2^-14
+                } else {
+                    out = (uint8_t)((sign << 7) | (sub & 0x3u));
+                }
+            }
         }
-        hipError_t err = hipStreamSynchronize(stream);
-        if (err != hipSuccess) {
-            printf("hipStreamSynchronize on device %d failed! Error %d\n", device, (int)err);
-        }
+        ((uint8_t*)base)[idx] = out;
     }
-
-    void* hip_allocate_pinned_host(size_t size) {
-        if (size == 0) size = 1;
-        void* ptr = nullptr;
-        hipError_t err = hipHostMalloc(&ptr, size, hipHostMallocDefault);
-        if (err != hipSuccess) {
-            printf("hipHostMalloc(%zu) failed! Error %d\n", size, (int)err);
-            return nullptr;
-        }
-        return ptr;
-    }
-
-    void hip_free_pinned_host(void* ptr) {
-        if (!ptr) return;
-        hipHostFree(ptr);
-    }
-
-}
-
+};
 
 
 // ----------------------------------------------------------------------------
 
-// STRATEGY COMPUTATION HELPER
+// STRATEGY COMPUTATION HELPER (templated on the regrets format tag)
 
 // ----------------------------------------------------------------------------
 
-template<typename T>
+template<GpuStorageFormat RegFmt>
 __device__ inline float compute_strategy_prob(
-        const T* regrets, int offset, int active_range, int t, int action_count, int a
+        const void* regrets, int offset, int active_range, int t, int action_count, int a
         ) {
     float r_sum = 0.0f;
     for (int i = 0; i < action_count; ++i) {
-        float r = read_val(regrets, offset + i * active_range + t);
+        float r = GpuFmtTag<RegFmt>::load(regrets, offset + i * active_range + t);
         if (r > 0.0f) r_sum += r;
     }
     if (r_sum > 0.0f) {
-        float r = read_val(regrets, offset + a * active_range + t);
+        float r = GpuFmtTag<RegFmt>::load(regrets, offset + a * active_range + t);
         return (r > 0.0f) ? (r / r_sum) : 0.0f;
     }
     return 1.0f / (float)action_count;
@@ -182,14 +207,14 @@ __device__ inline float compute_strategy_prob(
 
 // ----------------------------------------------------------------------------
 
-// FORWARD PASS
+// FORWARD PASS  (RegFmt, CumFmt, ReachFmt)
 
 // ----------------------------------------------------------------------------
 
-template<typename T>
+template<GpuStorageFormat RegFmt, GpuStorageFormat CumFmt, GpuStorageFormat ReachFmt>
 __global__ void forward_pass_kernel(
         const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
-        T* regrets, const T* cum_strategies, const T* reach_probs_in, T* reach_probs_out,
+        void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
         int range1_size, int range2_size,
         const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
         const uint8_t* locked
@@ -206,19 +231,11 @@ __global__ void forward_pass_kernel(
 
     const GpuState& state = states[state_idx];
 
-
-
     if (unpack_node_type(state.packed) == 0) { // ACTION node
 
         int action_count = unpack_action_count(state.packed);
-
         int offset = state.trainable_offset;
-
         int active_range = (unpack_player(state.packed) == 0) ? range1_size : range2_size;
-
-
-
-        // Strategy calculation is now done inline below
 
         // 2. Propagate reach for BOTH players
         for (int a = 0; a < action_count; ++a) {
@@ -235,18 +252,18 @@ __global__ void forward_pass_kernel(
                     int card2 = range_cards_0[t].card2;
                     if (card1 == unpack_turn_card(child_state.packed) || card2 == unpack_turn_card(child_state.packed) ||
                             card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        write_val(reach_probs_out, p0_child, 0.0f);
+                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, 0.0f);
                     } else {
                         if (unpack_player(state.packed) == 0) {
                             float strat;
                             if (is_locked(locked, offset + t)) {
-                                strat = read_val(cum_strategies, offset + a * range1_size + t);
+                                strat = GpuFmtTag<CumFmt>::load(cum_strategies, offset + a * range1_size + t);
                             } else {
-                                strat = compute_strategy_prob(regrets, offset, range1_size, t, action_count, a);
+                                strat = compute_strategy_prob<RegFmt>(regrets, offset, range1_size, t, action_count, a);
                             }
-                            write_val(reach_probs_out, p0_child, read_val(reach_probs_in, p0_parent) * strat);
+                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p0_parent) * strat);
                         } else {
-                            write_val(reach_probs_out, p0_child, read_val(reach_probs_in, p0_parent)); // Passive copy
+                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p0_parent)); // Passive copy
                         }
                     }
                 }
@@ -256,18 +273,18 @@ __global__ void forward_pass_kernel(
                     int card2 = range_cards_1[t].card2;
                     if (card1 == unpack_turn_card(child_state.packed) || card2 == unpack_turn_card(child_state.packed) ||
                             card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        write_val(reach_probs_out, p1_child, 0.0f);
+                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, 0.0f);
                     } else {
                         if (unpack_player(state.packed) == 1) {
                             float strat;
                             if (is_locked(locked, offset + t)) {
-                                strat = read_val(cum_strategies, offset + a * range2_size + t);
+                                strat = GpuFmtTag<CumFmt>::load(cum_strategies, offset + a * range2_size + t);
                             } else {
-                                strat = compute_strategy_prob(regrets, offset, range2_size, t, action_count, a);
+                                strat = compute_strategy_prob<RegFmt>(regrets, offset, range2_size, t, action_count, a);
                             }
-                            write_val(reach_probs_out, p1_child, read_val(reach_probs_in, p1_parent) * strat);
+                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p1_parent) * strat);
                         } else {
-                            write_val(reach_probs_out, p1_child, read_val(reach_probs_in, p1_parent)); // Passive copy
+                            GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p1_parent)); // Passive copy
                         }
                     }
                 }
@@ -289,9 +306,9 @@ __global__ void forward_pass_kernel(
                     int card2 = range_cards_0[t].card2;
                     if (card1 == unpack_turn_card(child_state.packed) || card2 == unpack_turn_card(child_state.packed) ||
                             card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        write_val(reach_probs_out, p0_child, 0.0f);
+                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, 0.0f);
                     } else {
-                        write_val(reach_probs_out, p0_child, read_val(reach_probs_in, p0_parent) * scale);
+                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p0_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p0_parent) * scale);
                     }
                 }
 
@@ -300,9 +317,9 @@ __global__ void forward_pass_kernel(
                     int card2 = range_cards_1[t].card2;
                     if (card1 == unpack_turn_card(child_state.packed) || card2 == unpack_turn_card(child_state.packed) ||
                             card1 == unpack_river_card(child_state.packed) || card2 == unpack_river_card(child_state.packed)) {
-                        write_val(reach_probs_out, p1_child, 0.0f);
+                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, 0.0f);
                     } else {
-                        write_val(reach_probs_out, p1_child, read_val(reach_probs_in, p1_parent) * scale);
+                        GpuFmtTag<ReachFmt>::store(reach_probs_out, p1_child, GpuFmtTag<ReachFmt>::load(reach_probs_in, p1_parent) * scale);
                     }
                 }
             }
@@ -314,15 +331,15 @@ __global__ void forward_pass_kernel(
 
 // ----------------------------------------------------------------------------
 
-// SHOWDOWN PASS (Both players calculated simultaneously)
+// SHOWDOWN PASS  (ReachFmt, LeafFmt)
 
 // ----------------------------------------------------------------------------
 
-template<typename T>
+template<GpuStorageFormat ReachFmt, GpuStorageFormat LeafFmt>
 __global__ void showdown_pass_kernel(
         const GpuState* states, int n_sd,
         const ShowdownPrecalc* showdowns, const GpuShowdownComb* combs,
-        const T* reach_probs, T* leaf_utilities,
+        const void* reach_probs, void* leaf_utilities,
         int range1_size, int range2_size, float win_payoff, float lose_payoff,
         int level_start
         ) {
@@ -347,13 +364,13 @@ __global__ void showdown_pass_kernel(
             const GpuShowdownComb& o_comb = combs[sd.oppo_comb_start + j];
             if (p_comb.card1 == o_comb.card1 || p_comb.card1 == o_comb.card2 ||
                     p_comb.card2 == o_comb.card1 || p_comb.card2 == o_comb.card2) continue;
-            float oppo_reach = read_val(reach_probs, reach_p1_offset + o_comb.reach_prob_index);
+            float oppo_reach = GpuFmtTag<ReachFmt>::load(reach_probs, reach_p1_offset + o_comb.reach_prob_index);
 
             if (p_comb.rank < o_comb.rank) win_sum += oppo_reach;
             else if (p_comb.rank > o_comb.rank) lose_sum += oppo_reach;
             else { float tie = oppo_reach * 0.5f; win_sum += tie; lose_sum += tie; }
         }
-        write_val(leaf_utilities, util_p0_offset + p_comb.reach_prob_index, ((win_sum * win_payoff) + (lose_sum * lose_payoff)) * (states[state_idx].pot * 0.5f));
+        GpuFmtTag<LeafFmt>::store(leaf_utilities, util_p0_offset + p_comb.reach_prob_index, ((win_sum * win_payoff) + (lose_sum * lose_payoff)) * (states[state_idx].pot * 0.5f));
     }
 
     // IP (Player 1) Evaluation (Mirrored)
@@ -364,13 +381,13 @@ __global__ void showdown_pass_kernel(
             const GpuShowdownComb& o_comb = combs[sd.player_comb_start + j];
             if (p_comb.card1 == o_comb.card1 || p_comb.card1 == o_comb.card2 ||
                     p_comb.card2 == o_comb.card1 || p_comb.card2 == o_comb.card2) continue;
-            float oppo_reach = read_val(reach_probs, reach_p0_offset + o_comb.reach_prob_index);
+            float oppo_reach = GpuFmtTag<ReachFmt>::load(reach_probs, reach_p0_offset + o_comb.reach_prob_index);
 
             if (p_comb.rank < o_comb.rank) win_sum += oppo_reach;
             else if (p_comb.rank > o_comb.rank) lose_sum += oppo_reach;
             else { float tie = oppo_reach * 0.5f; win_sum += tie; lose_sum += tie; }
         }
-        write_val(leaf_utilities, util_p1_offset + p_comb.reach_prob_index, ((win_sum * win_payoff) + (lose_sum * lose_payoff)) * (states[state_idx].pot * 0.5f));
+        GpuFmtTag<LeafFmt>::store(leaf_utilities, util_p1_offset + p_comb.reach_prob_index, ((win_sum * win_payoff) + (lose_sum * lose_payoff)) * (states[state_idx].pot * 0.5f));
     }
 
 
@@ -380,14 +397,14 @@ __global__ void showdown_pass_kernel(
 
 // ----------------------------------------------------------------------------
 
-// TERMINAL PASS (Both players calculated simultaneously)
+// TERMINAL PASS  (ReachFmt, LeafFmt)
 
 // ----------------------------------------------------------------------------
 
-template<typename T>
+template<GpuStorageFormat ReachFmt, GpuStorageFormat LeafFmt>
 __global__ void eval_terminal_nodes_kernel(
         const GpuState* states, int num_states, int level_start,
-        const T* reach_probs, T* leaf_utilities,
+        const void* reach_probs, void* leaf_utilities,
         int range1_size, int range2_size,
         const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
         const int* p0_to_p1_map, const int* p1_to_p0_map
@@ -417,7 +434,7 @@ __global__ void eval_terminal_nodes_kernel(
         for (int c = 0; c < 52; ++c) card_sum[c] = 0.0f;
 
         for (int i = 0; i < range2_size; ++i) {
-            float r = read_val(reach_probs, reach_p1_offset + i);
+            float r = GpuFmtTag<ReachFmt>::load(reach_probs, reach_p1_offset + i);
             oppo_sum += r;
             card_sum[range_cards_1[i].card1] += r;
             card_sum[range_cards_1[i].card2] += r;
@@ -430,10 +447,10 @@ __global__ void eval_terminal_nodes_kernel(
 
             int same_hand_idx = p0_to_p1_map[t];
             if (same_hand_idx >= 0) {
-                effective_oppo += read_val(reach_probs, reach_p1_offset + same_hand_idx);
+                effective_oppo += GpuFmtTag<ReachFmt>::load(reach_probs, reach_p1_offset + same_hand_idx);
             }
 
-            write_val(leaf_utilities, util_p0_offset + t, (unpack_player(state.packed) == 0) ? (-fold_payoff * effective_oppo) : (fold_payoff * effective_oppo));
+            GpuFmtTag<LeafFmt>::store(leaf_utilities, util_p0_offset + t, (unpack_player(state.packed) == 0) ? (-fold_payoff * effective_oppo) : (fold_payoff * effective_oppo));
         }
     }
 
@@ -444,7 +461,7 @@ __global__ void eval_terminal_nodes_kernel(
         for (int c = 0; c < 52; ++c) card_sum[c] = 0.0f;
 
         for (int i = 0; i < range1_size; ++i) {
-            float r = read_val(reach_probs, reach_p0_offset + i);
+            float r = GpuFmtTag<ReachFmt>::load(reach_probs, reach_p0_offset + i);
             oppo_sum += r;
             card_sum[range_cards_0[i].card1] += r;
             card_sum[range_cards_0[i].card2] += r;
@@ -457,10 +474,10 @@ __global__ void eval_terminal_nodes_kernel(
 
             int same_hand_idx = p1_to_p0_map[t];
             if (same_hand_idx >= 0) {
-                effective_oppo += read_val(reach_probs, reach_p0_offset + same_hand_idx);
+                effective_oppo += GpuFmtTag<ReachFmt>::load(reach_probs, reach_p0_offset + same_hand_idx);
             }
 
-            write_val(leaf_utilities, util_p1_offset + t, (unpack_player(state.packed) == 1) ? (-fold_payoff * effective_oppo) : (fold_payoff * effective_oppo));
+            GpuFmtTag<LeafFmt>::store(leaf_utilities, util_p1_offset + t, (unpack_player(state.packed) == 1) ? (-fold_payoff * effective_oppo) : (fold_payoff * effective_oppo));
         }
     }
 
@@ -471,18 +488,20 @@ __global__ void eval_terminal_nodes_kernel(
 
 // ----------------------------------------------------------------------------
 
-// BACKWARD PASS
+// BACKWARD PASS  (RegFmt, CumFmt, ReachFmt, UtilFmt, LeafFmt)
 
 // ----------------------------------------------------------------------------
 
-template<typename T>
+template<GpuStorageFormat RegFmt, GpuStorageFormat CumFmt, GpuStorageFormat ReachFmt,
+         GpuStorageFormat UtilFmt, GpuStorageFormat LeafFmt>
 __global__ void backward_pass_kernel(
         const GpuState* states, int num_states, int level_start, int level_count,
-        T* regrets, T* cum_strategies,
-        const T* reach_probs, const T* leaf_utilities, const T* utilities_in, T* utilities_out, int next_level_start,
+        void* regrets, void* cum_strategies,
+        const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
         int range1_size, int range2_size, const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1, const float* dcfr_coeffs,
         const uint8_t* locked
         ) {
+    (void)reach_probs;  // backward pass does not consume reach directly
     int max_range_size = (range1_size > range2_size) ? range1_size : range2_size;
     int node_in_level = blockIdx.x;
     if (node_in_level >= level_count) return;
@@ -506,76 +525,56 @@ __global__ void backward_pass_kernel(
     if (unpack_node_type(state.packed) == 0) { // ACTION node
 
         int action_count = unpack_action_count(state.packed);
-
         int offset = state.trainable_offset;
 
-
-
         // P0 Processing
-
         if (t < range1_size) {
-
             float state_utility = 0.0f;
 
             for (int a = 0; a < action_count; ++a) {
-
                 float strat = 0.0f;
                 if (unpack_player(state.packed) == 0) {
                     if (is_locked(locked, offset + t)) {
-                        strat = read_val(cum_strategies, offset + a * range1_size + t);
+                        strat = GpuFmtTag<CumFmt>::load(cum_strategies, offset + a * range1_size + t);
                     } else {
-                        strat = compute_strategy_prob(regrets, offset, range1_size, t, action_count, a);
+                        strat = compute_strategy_prob<RegFmt>(regrets, offset, range1_size, t, action_count, a);
                     }
                 }
 
                 // Passive player assumes strategy 1.0 down the path they were forced into
-
                 if (unpack_player(state.packed) != 0) strat = 1.0f;
-
-
 
                 int child_idx = state.child_start_idx + a;
 
                 float child_util = 0.0f;
                 int child_type = unpack_node_type(states[child_idx].packed);
                 if (child_type == 1 || child_type == 2) {
-                    child_util = read_val(leaf_utilities, states[child_idx].child_start_idx * node_data_size + t);
+                    child_util = GpuFmtTag<LeafFmt>::load(leaf_utilities, states[child_idx].child_start_idx * node_data_size + t);
                 } else {
-                    child_util = read_val(utilities_in, (child_idx - next_level_start) * node_data_size + t);
+                    child_util = GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx - next_level_start) * node_data_size + t);
                 }
                 state_utility += strat * child_util;
-
             }
 
-            write_val(utilities_out, p0_offset + t, state_utility);
-
-
+            GpuFmtTag<UtilFmt>::store(utilities_out, p0_offset + t, state_utility);
 
             if (unpack_player(state.packed) == 0) { // Update Regrets for P0
-
                 if (!is_locked(locked, offset + t)) {
-
                     for (int a = 0; a < action_count; ++a) {
-
                         int child_idx = state.child_start_idx + a;
 
                         float child_util = 0.0f;
                         int child_type = unpack_node_type(states[child_idx].packed);
                         if (child_type == 1 || child_type == 2) {
-                            child_util = read_val(leaf_utilities, states[child_idx].child_start_idx * node_data_size + t);
+                            child_util = GpuFmtTag<LeafFmt>::load(leaf_utilities, states[child_idx].child_start_idx * node_data_size + t);
                         } else {
-                            child_util = read_val(utilities_in, (child_idx - next_level_start) * node_data_size + t);
+                            child_util = GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx - next_level_start) * node_data_size + t);
                         }
 
                         int idx = offset + a * range1_size + t;
 
-
-
-                        float r_plus_val = read_val(regrets, idx);
-
+                        float r_plus_val = GpuFmtTag<RegFmt>::load(regrets, idx);
                         r_plus_val += (child_util - state_utility);
-
-
 
                         // DCFR: damp regrets
                         if (r_plus_val > 0.0f) {
@@ -584,96 +583,73 @@ __global__ void backward_pass_kernel(
                             r_plus_val *= 0.5f; // beta = 0.5
                         }
 
-                        write_val(regrets, idx, r_plus_val);
-
-
+                        GpuFmtTag<RegFmt>::store(regrets, idx, r_plus_val);
 
                         // DCFR: damp and accumulate average strategy
-                        float cum_strat = read_val(cum_strategies, idx);
+                        float cum_strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
 
                         float strat;
                         if (is_locked(locked, offset + t)) {
-                            strat = read_val(cum_strategies, idx);
+                            strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
                         } else {
-                            strat = compute_strategy_prob(regrets, offset, range1_size, t, action_count, a);
+                            strat = compute_strategy_prob<RegFmt>(regrets, offset, range1_size, t, action_count, a);
                         }
 
                         cum_strat = cum_strat * 0.9f + strat * strategy_coef; // theta = 0.9
 
-                        write_val(cum_strategies, idx, cum_strat);
-
+                        GpuFmtTag<CumFmt>::store(cum_strategies, idx, cum_strat);
                     }
                 }
-
             }
-
         }
 
-
-
         // P1 Processing
-
         if (t < range2_size) {
-
             float state_utility = 0.0f;
 
             for (int a = 0; a < action_count; ++a) {
-
                 float strat = 0.0f;
                 if (unpack_player(state.packed) == 1) {
                     if (is_locked(locked, offset + t)) {
-                        strat = read_val(cum_strategies, offset + a * range2_size + t);
+                        strat = GpuFmtTag<CumFmt>::load(cum_strategies, offset + a * range2_size + t);
                     } else {
-                        strat = compute_strategy_prob(regrets, offset, range2_size, t, action_count, a);
+                        strat = compute_strategy_prob<RegFmt>(regrets, offset, range2_size, t, action_count, a);
                     }
                 }
 
                 if (unpack_player(state.packed) != 1) strat = 1.0f;
 
-
-
                 int child_idx = state.child_start_idx + a;
 
                 float child_util = 0.0f;
                 int child_type = unpack_node_type(states[child_idx].packed);
                 if (child_type == 1 || child_type == 2) {
-                    child_util = read_val(leaf_utilities, states[child_idx].child_start_idx * node_data_size + range1_size + t);
+                    child_util = GpuFmtTag<LeafFmt>::load(leaf_utilities, states[child_idx].child_start_idx * node_data_size + range1_size + t);
                 } else {
-                    child_util = read_val(utilities_in, (child_idx - next_level_start) * node_data_size + range1_size + t);
+                    child_util = GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx - next_level_start) * node_data_size + range1_size + t);
                 }
                 state_utility += strat * child_util;
-
             }
 
-            write_val(utilities_out, p1_offset + t, state_utility);
-
-
+            GpuFmtTag<UtilFmt>::store(utilities_out, p1_offset + t, state_utility);
 
             if (unpack_player(state.packed) == 1) { // Update Regrets for P1
-
                 if (!is_locked(locked, offset + t)) {
-
                     for (int a = 0; a < action_count; ++a) {
-
                         int child_idx = state.child_start_idx + a;
 
                         float child_util = 0.0f;
                         int child_type = unpack_node_type(states[child_idx].packed);
                         if (child_type == 1 || child_type == 2) {
-                            child_util = read_val(leaf_utilities, states[child_idx].child_start_idx * node_data_size + range1_size + t);
+                            child_util = GpuFmtTag<LeafFmt>::load(leaf_utilities, states[child_idx].child_start_idx * node_data_size + range1_size + t);
                         } else {
-                            child_util = read_val(utilities_in, (child_idx - next_level_start) * node_data_size + range1_size + t);
+                            child_util = GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx - next_level_start) * node_data_size + range1_size + t);
                         }
 
                         int idx = offset + a * range2_size + t;
 
-
-
-                        float r_plus_val = read_val(regrets, idx);
-
+                        float r_plus_val = GpuFmtTag<RegFmt>::load(regrets, idx);
                         r_plus_val += (child_util - state_utility);
-
-
 
                         // DCFR: damp regrets
                         if (r_plus_val > 0.0f) {
@@ -682,122 +658,220 @@ __global__ void backward_pass_kernel(
                             r_plus_val *= 0.5f; // beta = 0.5
                         }
 
-                        write_val(regrets, idx, r_plus_val);
-
-
+                        GpuFmtTag<RegFmt>::store(regrets, idx, r_plus_val);
 
                         // DCFR: damp and accumulate average strategy
-                        float cum_strat = read_val(cum_strategies, idx);
+                        float cum_strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
 
                         float strat;
                         if (is_locked(locked, offset + t)) {
-                            strat = read_val(cum_strategies, idx);
+                            strat = GpuFmtTag<CumFmt>::load(cum_strategies, idx);
                         } else {
-                            strat = compute_strategy_prob(regrets, offset, range2_size, t, action_count, a);
+                            strat = compute_strategy_prob<RegFmt>(regrets, offset, range2_size, t, action_count, a);
                         }
 
                         cum_strat = cum_strat * 0.9f + strat * strategy_coef; // theta = 0.9
 
-                        write_val(cum_strategies, idx, cum_strat);
-
+                        GpuFmtTag<CumFmt>::store(cum_strategies, idx, cum_strat);
                     }
-
                 }
-
             }
-
         }
-
-
 
     } else if (unpack_node_type(state.packed) == 3) { // CHANCE node
 
         int child_idx = state.child_start_idx;
-
         float p0_util = 0.0f;
-
         float p1_util = 0.0f;
 
-
-
         for (int j = 0; j < unpack_action_count(state.packed); ++j) {
-
             const GpuState& child_state = states[child_idx + j];
 
-
-
             if (t < range1_size) {
-
                 int c1 = range_cards_0[t].card1;
-
                 int c2 = range_cards_0[t].card2;
-
                 if (c1 != unpack_turn_card(child_state.packed) && c2 != unpack_turn_card(child_state.packed) &&
-
                         c1 != unpack_river_card(child_state.packed) && c2 != unpack_river_card(child_state.packed)) {
-
                     int child_type = unpack_node_type(child_state.packed);
                     if (child_type == 1 || child_type == 2) {
-                        p0_util += read_val(leaf_utilities, child_state.child_start_idx * node_data_size + t);
+                        p0_util += GpuFmtTag<LeafFmt>::load(leaf_utilities, child_state.child_start_idx * node_data_size + t);
                     } else {
-                        p0_util += read_val(utilities_in, (child_idx + j - next_level_start) * node_data_size + t);
+                        p0_util += GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx + j - next_level_start) * node_data_size + t);
                     }
-
                 }
-
             }
 
             if (t < range2_size) {
-
                 int c1 = range_cards_1[t].card1;
-
                 int c2 = range_cards_1[t].card2;
-
                 if (c1 != unpack_turn_card(child_state.packed) && c2 != unpack_turn_card(child_state.packed) &&
-
                         c1 != unpack_river_card(child_state.packed) && c2 != unpack_river_card(child_state.packed)) {
-
                     int child_type = unpack_node_type(child_state.packed);
                     if (child_type == 1 || child_type == 2) {
-                        p1_util += read_val(leaf_utilities, child_state.child_start_idx * node_data_size + range1_size + t);
+                        p1_util += GpuFmtTag<LeafFmt>::load(leaf_utilities, child_state.child_start_idx * node_data_size + range1_size + t);
                     } else {
-                        p1_util += read_val(utilities_in, (child_idx + j - next_level_start) * node_data_size + range1_size + t);
+                        p1_util += GpuFmtTag<UtilFmt>::load(utilities_in, (child_idx + j - next_level_start) * node_data_size + range1_size + t);
                     }
-
                 }
-
             }
-
         }
 
-
-
         if (t < range1_size) {
-
-            write_val(utilities_out, p0_offset + t, p0_util);
-
+            GpuFmtTag<UtilFmt>::store(utilities_out, p0_offset + t, p0_util);
         }
 
         if (t < range2_size) {
-
-            write_val(utilities_out, p1_offset + t, p1_util);
-
+            GpuFmtTag<UtilFmt>::store(utilities_out, p1_offset + t, p1_util);
         }
-
     }
 }
 
+
+// ----------------------------------------------------------------------------
+// HOST RUNTIME HELPERS (extern C ABI declared in HipSymbols.h)
+// ----------------------------------------------------------------------------
+
+extern "C" {
+
+bool hip_initialize_device(int device) {
+    hipError_t err = hipSetDevice(device);
+    return err == hipSuccess;
+}
+
+int hip_get_device_count() {
+    int count = 0;
+    hipError_t err = hipGetDeviceCount(&count);
+    if (err != hipSuccess) return -1;
+    return count;
+}
+
+bool hip_get_device_info(int device_index, char* name, size_t name_len,
+                         char* gcn_arch, size_t arch_len, size_t* vram_bytes) {
+    hipDeviceProp_t prop;
+    if (hipGetDeviceProperties(&prop, device_index) != hipSuccess) return false;
+    if (name && name_len > 0) {
+        snprintf(name, name_len, "%s", prop.name);
+    }
+    if (gcn_arch && arch_len > 0) {
+        snprintf(gcn_arch, arch_len, "%s", prop.gcnArchName);
+    }
+    if (vram_bytes) {
+        *vram_bytes = (size_t)prop.totalGlobalMem;
+    }
+    return true;
+}
+
+void* hip_allocate_device(size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return nullptr;
+    void* ptr = nullptr;
+    if (hipMalloc(&ptr, size) != hipSuccess) return nullptr;
+    return ptr;
+}
+
+void hip_free_device(void* ptr, int device) {
+    if (!ptr) return;
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipFree(ptr);
+}
+
+void hip_copy_to_device(void* dst, const void* src, size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipMemcpy(dst, src, size, hipMemcpyHostToDevice);
+}
+
+void hip_copy_to_host(void* dst, const void* src, size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipMemcpy(dst, src, size, hipMemcpyDeviceToHost);
+}
+
+void hip_memset_device(void* ptr, int value, size_t size, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipMemset(ptr, value, size);
+}
+
+void hip_sync_stream(hipStream_t stream, int device) {
+    if (hipSetDevice(device) != hipSuccess) return;
+    (void)hipStreamSynchronize(stream);
+}
+
+void* hip_allocate_pinned_host(size_t size) {
+    void* ptr = nullptr;
+    if (hipHostMalloc(&ptr, size, hipHostMallocDefault) != hipSuccess) return nullptr;
+    return ptr;
+}
+
+void hip_free_pinned_host(void* ptr) {
+    if (ptr) (void)hipHostFree(ptr);
+}
+
+}
+
+
+// ----------------------------------------------------------------------------
+
+// SUPPORTED TUPLE DISPATCH
+//
+// Kernels are instantiated ONLY for the format tuples emitted by the supported
+// GpuPrecisionPreset values (fp32 / bf16 / fp16 / mixed_fp8 / fp8), keeping the
+// template instantiation count linear instead of a 4^5 combinatorial blowup.
+// Any other tuple prints a diagnostic and skips the launch (no silent compute).
+// ----------------------------------------------------------------------------
+
+// A tuple is supported iff every family is one of the per-preset combinations.
+static inline bool hip_tuple_is_supported(const GpuStorageFormat* f, int n) {
+    for (int i = 0; i < n; ++i) {
+        if (f[i] != GPU_STORAGE_FP32 && f[i] != GPU_STORAGE_FP16 &&
+            f[i] != GPU_STORAGE_BF16 && f[i] != GPU_STORAGE_FP8_E5M2) {
+            return false;
+        }
+    }
+    // A uniform preset (all families equal) is always supported.
+    bool uniform = true;
+    for (int i = 1; i < n; ++i) if (f[i] != f[0]) { uniform = false; break; }
+    if (uniform) return true;
+
+    // Otherwise accept only the exact MIXED_COMPACT / FP8_COMPACT tuples.
+    // Ordering convention: [regrets, cum, reach, util, leaf].
+    if (n == 5) {
+        const GpuStorageFormat mixed[5] = {GPU_STORAGE_BF16, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_BF16, GPU_STORAGE_BF16};
+        const GpuStorageFormat fp8[5]   = {GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP16, GPU_STORAGE_FP16};
+        bool m = true, p = true;
+        for (int i = 0; i < 5; ++i) { if (f[i] != mixed[i]) m = false; if (f[i] != fp8[i]) p = false; }
+        if (m || p) return true;
+    }
+    return false;
+}
 
 
 // ----------------------------------------------------------------------------
 
 // LAUNCHERS
+
 extern "C" {
+
+    const char* hip_describe_unsupported_formats(
+            const char* launcher, GpuStorageFormat f0, GpuStorageFormat f1,
+            GpuStorageFormat f2, GpuStorageFormat f3, GpuStorageFormat f4,
+            char* buf, size_t buf_len) {
+        if (!buf || buf_len == 0) return buf;
+        snprintf(buf, buf_len,
+                 "%s: unsupported precision tuple [%s, %s, %s, %s, %s]; "
+                 "supported presets are fp32 / bf16 / fp16 / mixed_fp8 / fp8",
+                 launcher ? launcher : "hip_launch",
+                 gpuStorageFormatName(f0), gpuStorageFormatName(f1),
+                 gpuStorageFormatName(f2), gpuStorageFormatName(f3),
+                 gpuStorageFormatName(f4));
+        return buf;
+    }
+
+    // Dispatch macros: instantiate the kernel for a given tuple, or emit a
+    // diagnostic and skip. (Kept local to the launchers.)
 
     void hip_launch_forward_pass(
             const GpuState* states, int num_states, int level_start, int level_count, int next_level_start,
             void* regrets, const void* cum_strategies, const void* reach_probs_in, void* reach_probs_out,
-            int range1_size, int range2_size, GpuStorageFormat format,
+            int range1_size, int range2_size,
+            GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1, const uint8_t* locked,
             hipStream_t stream
             ) {
@@ -805,16 +879,36 @@ extern "C" {
         dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
 
-        if (format == GPU_STORAGE_FP16)
-            hipLaunchKernelGGL(forward_pass_kernel<uint16_t>, blocks, threads, 0, stream,
-                    states, num_states, level_start, level_count, next_level_start,
-                    (uint16_t*)regrets, (const uint16_t*)cum_strategies, (const uint16_t*)reach_probs_in, (uint16_t*)reach_probs_out,
-                    range1_size, range2_size, range_cards_0, range_cards_1, locked);
-        else
-            hipLaunchKernelGGL(forward_pass_kernel<float>, blocks, threads, 0, stream,
-                    states, num_states, level_start, level_count, next_level_start,
-                    (float*)regrets, (const float*)cum_strategies, (const float*)reach_probs_in, (float*)reach_probs_out,
-                    range1_size, range2_size, range_cards_0, range_cards_1, locked);
+        GpuStorageFormat t[5] = {regrets_fmt, cum_fmt, reach_fmt, cum_fmt, cum_fmt};
+        if (!hip_tuple_is_supported(t, 5)) {
+            char msg[256];
+            hip_describe_unsupported_formats("hip_launch_forward_pass", regrets_fmt, cum_fmt, reach_fmt, cum_fmt, cum_fmt, msg, sizeof(msg));
+            fprintf(stderr, "%s\n", msg);
+            return;
+        }
+
+#define FWD_LAUNCH(R, C, X) \
+    hipLaunchKernelGGL((forward_pass_kernel<R, C, X>), blocks, threads, 0, stream, \
+            states, num_states, level_start, level_count, next_level_start, \
+            regrets, cum_strategies, reach_probs_in, reach_probs_out, \
+            range1_size, range2_size, range_cards_0, range_cards_1, locked)
+
+        if (regrets_fmt == GPU_STORAGE_FP32 && cum_fmt == GPU_STORAGE_FP32 && reach_fmt == GPU_STORAGE_FP32) {
+            FWD_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32);
+        } else if (regrets_fmt == GPU_STORAGE_FP16 && cum_fmt == GPU_STORAGE_FP16 && reach_fmt == GPU_STORAGE_FP16) {
+            FWD_LAUNCH(GPU_STORAGE_FP16, GPU_STORAGE_FP16, GPU_STORAGE_FP16);
+        } else if (regrets_fmt == GPU_STORAGE_BF16 && cum_fmt == GPU_STORAGE_BF16 && reach_fmt == GPU_STORAGE_BF16) {
+            FWD_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_BF16, GPU_STORAGE_BF16);
+        } else if (regrets_fmt == GPU_STORAGE_BF16 && cum_fmt == GPU_STORAGE_FP8_E5M2 && reach_fmt == GPU_STORAGE_FP8_E5M2) {
+            FWD_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2);
+        } else if (regrets_fmt == GPU_STORAGE_FP8_E5M2 && cum_fmt == GPU_STORAGE_FP8_E5M2 && reach_fmt == GPU_STORAGE_FP8_E5M2) {
+            FWD_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2);
+        } else {
+            char msg[256];
+            hip_describe_unsupported_formats("hip_launch_forward_pass", regrets_fmt, cum_fmt, reach_fmt, cum_fmt, cum_fmt, msg, sizeof(msg));
+            fprintf(stderr, "%s\n", msg);
+        }
+#undef FWD_LAUNCH
     }
 
     void hip_launch_backward_pass(
@@ -823,23 +917,46 @@ extern "C" {
             const void* reach_probs, const void* leaf_utilities, const void* utilities_in, void* utilities_out, int next_level_start,
             int range1_size, int range2_size,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-            const float* dcfr_coeffs, GpuStorageFormat format, const uint8_t* locked, hipStream_t stream
+            const float* dcfr_coeffs,
+            GpuStorageFormat regrets_fmt, GpuStorageFormat cum_fmt, GpuStorageFormat reach_fmt,
+            GpuStorageFormat util_fmt, GpuStorageFormat leaf_fmt,
+            const uint8_t* locked, hipStream_t stream
             ) {
         int m = (range1_size > range2_size) ? range1_size : range2_size;
         dim3 blocks(level_count, (m + BLOCK_SIZE - 1) / BLOCK_SIZE);
         dim3 threads(BLOCK_SIZE);
-        if (format == GPU_STORAGE_FP16)
-            hipLaunchKernelGGL(backward_pass_kernel<uint16_t>, blocks, threads, 0, stream,
-                    states, num_states, level_start, level_count,
-                    (uint16_t*)regrets, (uint16_t*)cum_strategies,
-                    (const uint16_t*)reach_probs, (const uint16_t*)leaf_utilities, (const uint16_t*)utilities_in, (uint16_t*)utilities_out, next_level_start,
-                    range1_size, range2_size, range_cards_0, range_cards_1, dcfr_coeffs, locked);
-        else
-            hipLaunchKernelGGL(backward_pass_kernel<float>, blocks, threads, 0, stream,
-                    states, num_states, level_start, level_count,
-                    (float*)regrets, (float*)cum_strategies,
-                    (const float*)reach_probs, (const float*)leaf_utilities, (const float*)utilities_in, (float*)utilities_out, next_level_start,
-                    range1_size, range2_size, range_cards_0, range_cards_1, dcfr_coeffs, locked);
+
+        GpuStorageFormat t[5] = {regrets_fmt, cum_fmt, reach_fmt, util_fmt, leaf_fmt};
+        if (!hip_tuple_is_supported(t, 5)) {
+            char msg[256];
+            hip_describe_unsupported_formats("hip_launch_backward_pass", regrets_fmt, cum_fmt, reach_fmt, util_fmt, leaf_fmt, msg, sizeof(msg));
+            fprintf(stderr, "%s\n", msg);
+            return;
+        }
+
+#define BWD_LAUNCH(R, C, X, U, L) \
+    hipLaunchKernelGGL((backward_pass_kernel<R, C, X, U, L>), blocks, threads, 0, stream, \
+            states, num_states, level_start, level_count, \
+            regrets, cum_strategies, \
+            reach_probs, leaf_utilities, utilities_in, utilities_out, next_level_start, \
+            range1_size, range2_size, range_cards_0, range_cards_1, dcfr_coeffs, locked)
+
+        if (regrets_fmt == GPU_STORAGE_FP32 && cum_fmt == GPU_STORAGE_FP32 && reach_fmt == GPU_STORAGE_FP32 && util_fmt == GPU_STORAGE_FP32 && leaf_fmt == GPU_STORAGE_FP32) {
+            BWD_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32, GPU_STORAGE_FP32);
+        } else if (regrets_fmt == GPU_STORAGE_FP16 && cum_fmt == GPU_STORAGE_FP16 && reach_fmt == GPU_STORAGE_FP16 && util_fmt == GPU_STORAGE_FP16 && leaf_fmt == GPU_STORAGE_FP16) {
+            BWD_LAUNCH(GPU_STORAGE_FP16, GPU_STORAGE_FP16, GPU_STORAGE_FP16, GPU_STORAGE_FP16, GPU_STORAGE_FP16);
+        } else if (regrets_fmt == GPU_STORAGE_BF16 && cum_fmt == GPU_STORAGE_BF16 && reach_fmt == GPU_STORAGE_BF16 && util_fmt == GPU_STORAGE_BF16 && leaf_fmt == GPU_STORAGE_BF16) {
+            BWD_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_BF16, GPU_STORAGE_BF16, GPU_STORAGE_BF16, GPU_STORAGE_BF16);
+        } else if (regrets_fmt == GPU_STORAGE_BF16 && cum_fmt == GPU_STORAGE_FP8_E5M2 && reach_fmt == GPU_STORAGE_FP8_E5M2 && util_fmt == GPU_STORAGE_BF16 && leaf_fmt == GPU_STORAGE_BF16) {
+            BWD_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_BF16, GPU_STORAGE_BF16);
+        } else if (regrets_fmt == GPU_STORAGE_FP8_E5M2 && cum_fmt == GPU_STORAGE_FP8_E5M2 && reach_fmt == GPU_STORAGE_FP8_E5M2 && util_fmt == GPU_STORAGE_FP16 && leaf_fmt == GPU_STORAGE_FP16) {
+            BWD_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP16, GPU_STORAGE_FP16);
+        } else {
+            char msg[256];
+            hip_describe_unsupported_formats("hip_launch_backward_pass", regrets_fmt, cum_fmt, reach_fmt, util_fmt, leaf_fmt, msg, sizeof(msg));
+            fprintf(stderr, "%s\n", msg);
+        }
+#undef BWD_LAUNCH
     }
 
     void hip_launch_showdown_pass(
@@ -847,10 +964,32 @@ extern "C" {
             const ShowdownPrecalc* showdowns, const GpuShowdownComb* combs,
             const void* reach_probs, void* leaf_utilities,
             int range1_size, int range2_size,
-            float win_payoff, float lose_payoff, int level_start, GpuStorageFormat format, hipStream_t stream
+            float win_payoff, float lose_payoff, int level_start,
+            GpuStorageFormat reach_fmt, GpuStorageFormat leaf_fmt, hipStream_t stream
             ) {
         dim3 blocks(n_sd);
-        if (format == GPU_STORAGE_FP16) hipLaunchKernelGGL(showdown_pass_kernel<uint16_t>, blocks, BLOCK_SIZE, 0, stream, states, n_sd, showdowns, combs, (const uint16_t*)reach_probs, (uint16_t*)leaf_utilities, range1_size, range2_size, win_payoff, lose_payoff, level_start); else hipLaunchKernelGGL(showdown_pass_kernel<float>, blocks, BLOCK_SIZE, 0, stream, states, n_sd, showdowns, combs, (const float*)reach_probs, (float*)leaf_utilities, range1_size, range2_size, win_payoff, lose_payoff, level_start);
+
+#define SD_LAUNCH(X, L) \
+    hipLaunchKernelGGL((showdown_pass_kernel<X, L>), blocks, BLOCK_SIZE, 0, stream, \
+            states, n_sd, showdowns, combs, reach_probs, leaf_utilities, \
+            range1_size, range2_size, win_payoff, lose_payoff, level_start)
+
+        if (reach_fmt == GPU_STORAGE_FP32 && leaf_fmt == GPU_STORAGE_FP32) {
+            SD_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32);
+        } else if (reach_fmt == GPU_STORAGE_FP16 && leaf_fmt == GPU_STORAGE_FP16) {
+            SD_LAUNCH(GPU_STORAGE_FP16, GPU_STORAGE_FP16);
+        } else if (reach_fmt == GPU_STORAGE_BF16 && leaf_fmt == GPU_STORAGE_BF16) {
+            SD_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_BF16);
+        } else if (reach_fmt == GPU_STORAGE_FP8_E5M2 && leaf_fmt == GPU_STORAGE_BF16) {
+            SD_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_BF16);
+        } else if (reach_fmt == GPU_STORAGE_FP8_E5M2 && leaf_fmt == GPU_STORAGE_FP16) {
+            SD_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP16);
+        } else {
+            char msg[256];
+            hip_describe_unsupported_formats("hip_launch_showdown_pass", reach_fmt, leaf_fmt, reach_fmt, leaf_fmt, reach_fmt, msg, sizeof(msg));
+            fprintf(stderr, "%s\n", msg);
+        }
+#undef SD_LAUNCH
     }
 
     void hip_launch_terminal_pass(
@@ -858,11 +997,32 @@ extern "C" {
             const void* reach_probs, void* leaf_utilities,
             int range1_size, int range2_size,
             const GpuRangeCard* range_cards_0, const GpuRangeCard* range_cards_1,
-            const int* p0_to_p1_map, const int* p1_to_p0_map, GpuStorageFormat format,
-            hipStream_t stream
+            const int* p0_to_p1_map, const int* p1_to_p0_map,
+            GpuStorageFormat reach_fmt, GpuStorageFormat leaf_fmt, hipStream_t stream
             ) {
         dim3 blocks(level_count);
-        if (format == GPU_STORAGE_FP16) hipLaunchKernelGGL(eval_terminal_nodes_kernel<uint16_t>, blocks, BLOCK_SIZE, 0, stream, states, num_states, level_start, (const uint16_t*)reach_probs, (uint16_t*)leaf_utilities, range1_size, range2_size, range_cards_0, range_cards_1, p0_to_p1_map, p1_to_p0_map); else hipLaunchKernelGGL(eval_terminal_nodes_kernel<float>, blocks, BLOCK_SIZE, 0, stream, states, num_states, level_start, (const float*)reach_probs, (float*)leaf_utilities, range1_size, range2_size, range_cards_0, range_cards_1, p0_to_p1_map, p1_to_p0_map);
+
+#define TERM_LAUNCH(X, L) \
+    hipLaunchKernelGGL((eval_terminal_nodes_kernel<X, L>), blocks, BLOCK_SIZE, 0, stream, \
+            states, num_states, level_start, reach_probs, leaf_utilities, \
+            range1_size, range2_size, range_cards_0, range_cards_1, p0_to_p1_map, p1_to_p0_map)
+
+        if (reach_fmt == GPU_STORAGE_FP32 && leaf_fmt == GPU_STORAGE_FP32) {
+            TERM_LAUNCH(GPU_STORAGE_FP32, GPU_STORAGE_FP32);
+        } else if (reach_fmt == GPU_STORAGE_FP16 && leaf_fmt == GPU_STORAGE_FP16) {
+            TERM_LAUNCH(GPU_STORAGE_FP16, GPU_STORAGE_FP16);
+        } else if (reach_fmt == GPU_STORAGE_BF16 && leaf_fmt == GPU_STORAGE_BF16) {
+            TERM_LAUNCH(GPU_STORAGE_BF16, GPU_STORAGE_BF16);
+        } else if (reach_fmt == GPU_STORAGE_FP8_E5M2 && leaf_fmt == GPU_STORAGE_BF16) {
+            TERM_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_BF16);
+        } else if (reach_fmt == GPU_STORAGE_FP8_E5M2 && leaf_fmt == GPU_STORAGE_FP16) {
+            TERM_LAUNCH(GPU_STORAGE_FP8_E5M2, GPU_STORAGE_FP16);
+        } else {
+            char msg[256];
+            hip_describe_unsupported_formats("hip_launch_terminal_pass", reach_fmt, leaf_fmt, reach_fmt, leaf_fmt, reach_fmt, msg, sizeof(msg));
+            fprintf(stderr, "%s\n", msg);
+        }
+#undef TERM_LAUNCH
     }
 
 }

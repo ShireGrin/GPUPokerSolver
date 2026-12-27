@@ -166,6 +166,17 @@ void CommandLineTool::processCommand(string input) {
         this->use_isomorphism = stoi(paramstr);
     }else if(command == "set_use_fp16"){
         this->use_fp16 = stoi(paramstr);
+        this->gpu_precision_config = GpuPrecisionConfig::fromFp16Toggle(this->use_fp16 > 0);
+        this->gpu_precision_config_set = true;
+    }else if(command == "set_precision"){
+        GpuPrecisionPreset preset;
+        if (gpuParsePrecisionPreset(paramstr, &preset)) {
+            this->gpu_precision_config = GpuPrecisionConfig::fromPreset(preset);
+            this->gpu_precision_config_set = true;
+            this->use_fp16 = (preset == GpuPrecisionPreset::FP16) ? 1 : 0;
+        } else {
+            cout << "Unknown precision preset: " << paramstr << ". Available options: fp32, bf16, fp16, mixed_fp8, fp8" << endl;
+        }
     }else if(command == "set_print_interval"){
         this->print_interval = stoi(paramstr);
     }else if(command == "set_solver"){
@@ -209,7 +220,9 @@ void CommandLineTool::processCommand(string input) {
                 this->use_fp16,
                 this->thread_number,
                 this->engine,
-                this->gpu_launch_options
+                this->gpu_launch_options,
+                this->gpu_precision_config,
+                this->gpu_precision_config_set
         );
         this->ps.train(
         );

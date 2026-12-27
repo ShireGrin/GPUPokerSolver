@@ -35,7 +35,9 @@ class HipPCfrSolver : public PCfrSolver {
             std::string trainer,
             float accuracy,
             bool use_fp16,
-            GpuLaunchOptions gpu_launch_options = {}
+            GpuLaunchOptions gpu_launch_options = {},
+            GpuPrecisionConfig gpu_precision_config = GpuPrecisionConfig::fromFp16Toggle(true),
+            bool gpu_precision_config_set = false
         );
         virtual ~HipPCfrSolver();
 
@@ -72,6 +74,7 @@ class HipPCfrSolver : public PCfrSolver {
         // This is a PREPARATION abstraction: every allocation/copy/memset uses
         // these per-family formats instead of ad-hoc sizeof formulas.
         GpuPrecisionConfig precision_;
+        GpuPrecisionPreset precision_preset_ = GpuPrecisionPreset::FP16;
 
         // M3b: explicit GPU launch mode/device-count selection.
         GpuLaunchOptions gpu_launch_options_;

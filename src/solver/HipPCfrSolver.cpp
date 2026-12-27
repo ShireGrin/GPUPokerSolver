@@ -32,7 +32,9 @@ HipPCfrSolver::HipPCfrSolver(
         std::string trainer,
         float accuracy,
         bool use_fp16,
-        GpuLaunchOptions gpu_launch_options
+        GpuLaunchOptions gpu_launch_options,
+        GpuPrecisionConfig gpu_precision_config,
+        bool gpu_precision_config_set
         )
     : PCfrSolver(
                 tree, range1, range2, initial_board, compairer, deck,
@@ -43,7 +45,13 @@ HipPCfrSolver::HipPCfrSolver(
 {
 
     this->use_fp16 = use_fp16;
-    this->precision_ = GpuPrecisionConfig::fromFp16Toggle(use_fp16);
+    if (gpu_precision_config_set) {
+        this->precision_ = gpu_precision_config;
+        this->precision_preset_ = gpu_precision_config.preset;
+    } else {
+        this->precision_ = GpuPrecisionConfig::fromFp16Toggle(use_fp16);
+        this->precision_preset_ = use_fp16 ? GpuPrecisionPreset::FP16 : GpuPrecisionPreset::FP32;
+    }
     this->gpu_launch_options_ = gpu_launch_options;
 
     // Build flat GPU state representations
@@ -682,7 +690,6 @@ void HipPCfrSolver::allocateDeviceMemory() {
     printExpectedVramUsage();
     reportGpuMemory("Pre-Allocation Baseline");
 
-    size_t precision_size = gpuBytesPerElement(precision_.trainable_regrets);
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
     // Precompute range card + mapping tables shared across devices.
@@ -745,28 +752,25 @@ void HipPCfrSolver::allocateDeviceMemory() {
         }
 
         // --- Trainable slices (regrets / cum / locked) ---
-        size_t local_train_bytes = (size_t)std::max(1, dev.local_trainable_size) * precision_size;
+        size_t local_train_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)std::max(1, dev.local_trainable_size));
+        size_t local_cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)std::max(1, dev.local_trainable_size));
         dev.d_regrets = hip_allocate_device(local_train_bytes, device_id);
-        dev.d_cum_strategies = hip_allocate_device(local_train_bytes, device_id);
+        dev.d_cum_strategies = hip_allocate_device(local_cum_bytes, device_id);
         size_t local_locked_bytes = (size_t)std::max(1, (dev.local_trainable_size + 7) / 8);
         dev.d_locked = (uint8_t*)hip_allocate_device(local_locked_bytes, device_id);
         if (dev.d_regrets) hip_memset_device(dev.d_regrets, 0, local_train_bytes, device_id);
-        if (dev.d_cum_strategies) hip_memset_device(dev.d_cum_strategies, 0, local_train_bytes, device_id);
+        if (dev.d_cum_strategies) hip_memset_device(dev.d_cum_strategies, 0, local_cum_bytes, device_id);
         if (dev.d_locked) hip_memset_device(dev.d_locked, 0, local_locked_bytes, device_id);
 
         if (dev.local_trainable_size > 0 && dev.trainable_base + dev.local_trainable_size <= total_trainable_size) {
             int n = dev.local_trainable_size;
-            if (use_fp16) {
-                std::vector<half_float::half> tmp_reg(n), tmp_cum(n);
-                for (int i = 0; i < n; ++i) {
-                    tmp_reg[i] = half_float::half(h_regrets[dev.trainable_base + i]);
-                    tmp_cum[i] = half_float::half(h_cum_strategies[dev.trainable_base + i]);
-                }
-                if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, tmp_reg.data(), (size_t)n * precision_size, device_id);
-                if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, tmp_cum.data(), (size_t)n * precision_size, device_id);
-            } else {
-                if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, h_regrets.data() + dev.trainable_base, (size_t)n * precision_size, device_id);
-                if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, h_cum_strategies.data() + dev.trainable_base, (size_t)n * precision_size, device_id);
+            {
+                std::vector<float> reg_slice(h_regrets.begin() + dev.trainable_base, h_regrets.begin() + dev.trainable_base + n);
+                std::vector<float> cum_slice(h_cum_strategies.begin() + dev.trainable_base, h_cum_strategies.begin() + dev.trainable_base + n);
+                std::vector<uint8_t> reg_storage = gpuHostFloatsToStorage(reg_slice, precision_.trainable_regrets);
+                std::vector<uint8_t> cum_storage = gpuHostFloatsToStorage(cum_slice, precision_.trainable_cum);
+                if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, reg_storage.data(), reg_storage.size(), device_id);
+                if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, cum_storage.data(), cum_storage.size(), device_id);
             }
             // Build d_locked bit-by-bit from global h_locked (may be unaligned).
             std::vector<uint8_t> tmp_locked(local_locked_bytes, 0);
@@ -857,7 +861,7 @@ void HipPCfrSolver::allocateDeviceMemory() {
             size_t dvram = 0;
             hip_get_device_info(dev.device_id, dname, sizeof(dname), darch, sizeof(darch), &dvram);
             size_t slice_bytes = (size_t)slab_count * sizeof(GpuState)
-                + 2 * local_train_bytes + local_locked_bytes
+                + local_train_bytes + local_cum_bytes + local_locked_bytes
                 + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
                 + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
                 + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
@@ -940,33 +944,21 @@ void HipPCfrSolver::freeDeviceMemory() {
 
 void HipPCfrSolver::copyToDevice() {
     if (device_buffers.empty()) return;
-    size_t precision_size = gpuBytesPerElement(precision_.trainable_regrets);
 
     if (active_device_count == 1) {
         auto& dev = device_buffers[0];
         int device_id = dev.device_id;
 
-        if (use_fp16) {
-            std::vector<half_float::half> temp_fp16_regrets(total_trainable_size);
-            std::vector<half_float::half> temp_fp16_cum(total_trainable_size);
-
-#pragma omp parallel for schedule(static)
-            for (int i = 0; i < total_trainable_size; ++i) {
-                temp_fp16_regrets[i] = half_float::half(h_regrets[i]);
-                temp_fp16_cum[i] = half_float::half(h_cum_strategies[i]);
-            }
-
-            hip_copy_to_device(dev.d_regrets, temp_fp16_regrets.data(), total_trainable_size * precision_size, device_id);
-            hip_copy_to_device(dev.d_cum_strategies, temp_fp16_cum.data(), total_trainable_size * precision_size, device_id);
-        } else {
-            // Initial regrets are 0, but if we resume or set custom values:
-            hip_copy_to_device(dev.d_regrets, h_regrets.data(), total_trainable_size * precision_size, device_id);
-            hip_copy_to_device(dev.d_cum_strategies, h_cum_strategies.data(), total_trainable_size * precision_size, device_id);
-        }
+        std::vector<float> reg_slice(h_regrets.begin(), h_regrets.begin() + total_trainable_size);
+        std::vector<float> cum_slice(h_cum_strategies.begin(), h_cum_strategies.begin() + total_trainable_size);
+        std::vector<uint8_t> reg_storage = gpuHostFloatsToStorage(reg_slice, precision_.trainable_regrets);
+        std::vector<uint8_t> cum_storage = gpuHostFloatsToStorage(cum_slice, precision_.trainable_cum);
+        if (dev.d_regrets) hip_copy_to_device(dev.d_regrets, reg_storage.data(), reg_storage.size(), device_id);
+        if (dev.d_cum_strategies) hip_copy_to_device(dev.d_cum_strategies, cum_storage.data(), cum_storage.size(), device_id);
         return;
     }
 
-    // M2a multi-device: upload each device's regrets/cum slices (fp16 per slice).
+    // M2a multi-device: upload each device's regrets/cum slices in per-family formats.
     for (int d = 0; d < active_device_count; ++d) {
         DeviceBuffers& dev = device_buffers[d];
         if (dev.local_trainable_size <= 0) continue;
@@ -977,19 +969,12 @@ void HipPCfrSolver::copyToDevice() {
         int device_id = dev.device_id;
         hip_initialize_device(device_id);
 
-        if (use_fp16) {
-            std::vector<half_float::half> tmp_reg(n), tmp_cum(n);
-#pragma omp parallel for schedule(static)
-            for (int i = 0; i < n; ++i) {
-                tmp_reg[i] = half_float::half(h_regrets[dev.trainable_base + i]);
-                tmp_cum[i] = half_float::half(h_cum_strategies[dev.trainable_base + i]);
-            }
-            hip_copy_to_device(dev.d_regrets, tmp_reg.data(), (size_t)n * precision_size, device_id);
-            hip_copy_to_device(dev.d_cum_strategies, tmp_cum.data(), (size_t)n * precision_size, device_id);
-        } else {
-            hip_copy_to_device(dev.d_regrets, h_regrets.data() + dev.trainable_base, (size_t)n * precision_size, device_id);
-            hip_copy_to_device(dev.d_cum_strategies, h_cum_strategies.data() + dev.trainable_base, (size_t)n * precision_size, device_id);
-        }
+        std::vector<float> reg_slice(h_regrets.begin() + dev.trainable_base, h_regrets.begin() + dev.trainable_base + n);
+        std::vector<float> cum_slice(h_cum_strategies.begin() + dev.trainable_base, h_cum_strategies.begin() + dev.trainable_base + n);
+        std::vector<uint8_t> reg_storage = gpuHostFloatsToStorage(reg_slice, precision_.trainable_regrets);
+        std::vector<uint8_t> cum_storage = gpuHostFloatsToStorage(cum_slice, precision_.trainable_cum);
+        hip_copy_to_device(dev.d_regrets, reg_storage.data(), reg_storage.size(), device_id);
+        hip_copy_to_device(dev.d_cum_strategies, cum_storage.data(), cum_storage.size(), device_id);
     }
 }
 
@@ -999,18 +984,14 @@ void HipPCfrSolver::copyFromDevice() {
     if (active_device_count == 1) {
         auto& dev = device_buffers[0];
         int device_id = dev.device_id;
-        // Copy the final cumulative strategy weights back to the host
-        if (use_fp16) {
-            std::vector<half_float::half> temp_fp16(total_trainable_size);
-            hip_copy_to_host(temp_fp16.data(), dev.d_cum_strategies, total_trainable_size * sizeof(uint16_t), device_id);
-
-            // Convert FP16 back to FP32 for CPU storage
+        // Copy the final cumulative strategy weights back to the host (per-family format)
+        size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
+        std::vector<uint8_t> cum_storage(cum_bytes);
+        hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
+        std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)total_trainable_size, precision_.trainable_cum);
 #pragma omp parallel for schedule(static)
-            for (int i = 0; i < total_trainable_size; ++i) {
-                h_cum_strategies[i] = static_cast<float>(temp_fp16[i]);
-            }
-        } else {
-            hip_copy_to_host(h_cum_strategies.data(), dev.d_cum_strategies, total_trainable_size * sizeof(float), device_id);
+        for (int i = 0; i < total_trainable_size; ++i) {
+            h_cum_strategies[i] = cum_host[i];
         }
         return;
     }
@@ -1027,15 +1008,13 @@ void HipPCfrSolver::copyFromDevice() {
         hip_initialize_device(device_id);
         hip_sync_stream(dev.stream, device_id);
 
-        if (use_fp16) {
-            std::vector<half_float::half> tmp(n);
-            hip_copy_to_host(tmp.data(), dev.d_cum_strategies, (size_t)n * sizeof(uint16_t), device_id);
+        size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)n);
+        std::vector<uint8_t> cum_storage(cum_bytes);
+        hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
+        std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)n, precision_.trainable_cum);
 #pragma omp parallel for schedule(static)
-            for (int i = 0; i < n; ++i) {
-                h_cum_strategies[dev.trainable_base + i] = static_cast<float>(tmp[i]);
-            }
-        } else {
-            hip_copy_to_host(h_cum_strategies.data() + dev.trainable_base, dev.d_cum_strategies, (size_t)n * sizeof(float), device_id);
+        for (int i = 0; i < n; ++i) {
+            h_cum_strategies[dev.trainable_base + i] = cum_host[i];
         }
     }
 }
@@ -1157,7 +1136,8 @@ void HipPCfrSolver::train() {
             hip_launch_forward_pass(
                 dev.d_states, h_states.size(), h_levels[L].first, h_levels[L].second, next_level_start,
                 dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
-                ranges[0].size(), ranges[1].size(), precision_.reach,
+                ranges[0].size(), ranges[1].size(),
+                precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
                 dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked,
                 dev.stream);
 
@@ -1166,17 +1146,17 @@ void HipPCfrSolver::train() {
             if (sd_count > 0) {
                 hip_launch_showdown_pass(
                     dev.d_states, sd_count, dev.d_showdowns + sd_start, dev.d_showdown_combs,
-                    (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                    current_reach, dev.d_leaf_utilities,
                     ranges[0].size(), ranges[1].size(),
-                    win_payoff, lose_payoff, h_levels[L].first, precision_.leaf_utilities, dev.stream);
+                    win_payoff, lose_payoff, h_levels[L].first, precision_.reach, precision_.leaf_utilities, dev.stream);
             }
 
             hip_launch_terminal_pass(
                 dev.d_states, h_states.size(), h_levels[L].second, h_levels[L].first,
-                (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                current_reach, dev.d_leaf_utilities,
                 ranges[0].size(), ranges[1].size(),
                 dev.d_range_cards_0, dev.d_range_cards_1,
-                dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.leaf_utilities, dev.stream);
+                dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.reach, precision_.leaf_utilities, dev.stream);
 
             std::swap(current_reach, next_reach);
         }
@@ -1192,7 +1172,9 @@ void HipPCfrSolver::train() {
                 dev.d_regrets, dev.d_cum_strategies,
                 nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start,
                 ranges[0].size(), ranges[1].size(),
-                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, precision_.trainable_regrets, dev.d_locked,
+                dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs,
+                precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                precision_.utilities, precision_.leaf_utilities, dev.d_locked,
                 dev.stream);
             
             std::swap(current_util, next_util);
@@ -1324,7 +1306,8 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                 hip_launch_forward_pass(
                     dev.d_states, dev.local_state_count, level_start_local, level_count, next_level_start_local,
                     dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
-                    (int)ranges[0].size(), (int)ranges[1].size(), precision_.reach,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
                     dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked, dev.stream);
 
                 int sd_start = h_sd_levels[L].first;
@@ -1334,17 +1317,17 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                     if (sd_offset < 0) sd_offset = 0;
                     hip_launch_showdown_pass(
                         dev.d_states, sd_count, dev.d_showdowns + sd_offset, dev.d_showdown_combs,
-                        (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                        current_reach, dev.d_leaf_utilities,
                         (int)ranges[0].size(), (int)ranges[1].size(),
-                        win_payoff, lose_payoff, level_start_local, precision_.leaf_utilities, dev.stream);
+                        win_payoff, lose_payoff, level_start_local, precision_.reach, precision_.leaf_utilities, dev.stream);
                 }
 
                 hip_launch_terminal_pass(
                     dev.d_states, dev.local_state_count, level_count, level_start_local,
-                    (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                    current_reach, dev.d_leaf_utilities,
                     (int)ranges[0].size(), (int)ranges[1].size(),
                     dev.d_range_cards_0, dev.d_range_cards_1,
-                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.leaf_utilities, dev.stream);
+                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.reach, precision_.leaf_utilities, dev.stream);
 
                 std::swap(current_reach, next_reach);
             }
@@ -1388,7 +1371,9 @@ bool HipPCfrSolver::captureMultiDeviceGraphs() {
                     dev.d_regrets, dev.d_cum_strategies,
                     nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start_local,
                     (int)ranges[0].size(), (int)ranges[1].size(),
-                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, precision_.trainable_regrets, dev.d_locked,
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs,
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                    precision_.utilities, precision_.leaf_utilities, dev.d_locked,
                     dev.stream);
 
                 std::swap(current_util, next_util);
@@ -1423,7 +1408,6 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
     // M2a: host-orchestrated synchronous multi-device level-range training.
     // No graph capture. Pinned-host staging for boundary exchange; no peer copies.
     const int total_node_data_size = (int)(ranges[0].size() + ranges[1].size());
-    const size_t precision_size = gpuBytesPerElement(precision_.reach);
 
     float win_payoff = 1.0f;
     float lose_payoff = -1.0f;
@@ -1449,8 +1433,8 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
         const DeviceBuffers& dev = device_buffers[d];
         if ((size_t)dev.local_leaf_count > max_leaf_rows) max_leaf_rows = (size_t)dev.local_leaf_count;
     }
-    size_t max_state_bytes = max_rows * (size_t)total_node_data_size * precision_size;
-    size_t max_leaf_bytes = max_leaf_rows * (size_t)total_node_data_size * precision_size;
+    size_t max_state_bytes = gpuBufferBytes(precision_.reach, max_rows * (size_t)total_node_data_size);
+    size_t max_leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, max_leaf_rows * (size_t)total_node_data_size);
     size_t staging_bytes = std::max(max_state_bytes, max_leaf_bytes);
     if (staging_bytes == 0) staging_bytes = 1;
 
@@ -1589,7 +1573,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     hip_sync_stream(dev.stream, dev.device_id);
                     DeviceBuffers& nd = device_buffers[d + 1];
                     int nlc = (int)h_levels[nd.level_begin].second;
-                    size_t bytes = (size_t)nlc * (size_t)total_node_data_size * precision_size;
+                    size_t bytes = (size_t)nlc * (size_t)total_node_data_size * gpuBytesPerElement(precision_.reach);
                     if (bytes > 0 && h_stage && nd.d_reach_probs_in && dev.d_reach_boundary) {
                         hip_copy_to_host(h_stage, dev.d_reach_boundary, bytes, dev.device_id);
                         hip_initialize_device(nd.device_id);
@@ -1609,7 +1593,8 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                 hip_launch_forward_pass(
                     dev.d_states, dev.local_state_count, level_start_local, level_count, next_level_start_local,
                     dev.d_regrets, dev.d_cum_strategies, current_reach, next_reach,
-                    (int)ranges[0].size(), (int)ranges[1].size(), precision_.reach,
+                    (int)ranges[0].size(), (int)ranges[1].size(),
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
                     dev.d_range_cards_0, dev.d_range_cards_1, dev.d_locked, dev.stream);
 
                 int sd_start = h_sd_levels[L].first;
@@ -1619,17 +1604,17 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     if (sd_offset < 0) sd_offset = 0;
                     hip_launch_showdown_pass(
                         dev.d_states, sd_count, dev.d_showdowns + sd_offset, dev.d_showdown_combs,
-                        (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                        current_reach, dev.d_leaf_utilities,
                         (int)ranges[0].size(), (int)ranges[1].size(),
-                        win_payoff, lose_payoff, level_start_local, precision_.leaf_utilities, dev.stream);
+                        win_payoff, lose_payoff, level_start_local, precision_.reach, precision_.leaf_utilities, dev.stream);
                 }
 
                 hip_launch_terminal_pass(
                     dev.d_states, dev.local_state_count, level_count, level_start_local,
-                    (const float*)current_reach, (float*)dev.d_leaf_utilities,
+                    current_reach, dev.d_leaf_utilities,
                     (int)ranges[0].size(), (int)ranges[1].size(),
                     dev.d_range_cards_0, dev.d_range_cards_1,
-                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.leaf_utilities, dev.stream);
+                    dev.d_p0_to_p1_map, dev.d_p1_to_p0_map, precision_.reach, precision_.leaf_utilities, dev.stream);
 
                 std::swap(current_reach, next_reach);
             }
@@ -1639,7 +1624,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                 hip_sync_stream(dev.stream, dev.device_id);
                 DeviceBuffers& nd = device_buffers[d + 1];
                 int nlc = (int)h_levels[nd.level_begin].second;
-                size_t bytes = (size_t)nlc * (size_t)total_node_data_size * precision_size;
+                size_t bytes = (size_t)nlc * (size_t)total_node_data_size * gpuBytesPerElement(precision_.reach);
                 if (bytes > 0 && h_stage && nd.d_reach_probs_in) {
                     hip_copy_to_host(h_stage, current_reach, bytes, dev.device_id);
                     hip_initialize_device(nd.device_id);
@@ -1659,7 +1644,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     hip_sync_stream(dev.stream, dev.device_id);
                     DeviceBuffers& pd = device_buffers[d - 1];
                     int nlc = (int)h_levels[dev.level_begin].second;
-                    size_t util_bytes = (size_t)nlc * (size_t)total_node_data_size * precision_size;
+                    size_t util_bytes = (size_t)nlc * (size_t)total_node_data_size * gpuBytesPerElement(precision_.utilities);
                     if (util_bytes > 0 && h_stage && pd.d_utilities_in && dev.d_utilities_boundary) {
                         hip_copy_to_host(h_stage, dev.d_utilities_boundary, util_bytes, dev.device_id);
                         hip_initialize_device(pd.device_id);
@@ -1680,7 +1665,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                         if (leaves_in_level > 0) {
                             int src_off = global_first_leaf - dev.leaf_base;
                             int dst_off = global_first_leaf - pd.leaf_base;
-                            size_t lb = (size_t)leaves_in_level * (size_t)total_node_data_size * precision_size;
+                            size_t lb = (size_t)leaves_in_level * (size_t)total_node_data_size * gpuBytesPerElement(precision_.leaf_utilities);
                             if (src_off >= 0 && dst_off >= 0 && h_stage2 && pd.d_leaf_utilities) {
                                 const char* srcp = (const char*)dev.d_leaf_utilities + gpuRowStrideBytes(precision_.leaf_utilities, (size_t)src_off * (size_t)total_node_data_size);
                                 hip_copy_to_host(h_stage2, srcp, lb, dev.device_id);
@@ -1706,7 +1691,9 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     dev.d_regrets, dev.d_cum_strategies,
                     nullptr, dev.d_leaf_utilities, current_util, next_util, next_level_start_local,
                     (int)ranges[0].size(), (int)ranges[1].size(),
-                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs, precision_.trainable_regrets, dev.d_locked,
+                    dev.d_range_cards_0, dev.d_range_cards_1, dev.d_dcfr_coeffs,
+                    precision_.trainable_regrets, precision_.trainable_cum, precision_.reach,
+                    precision_.utilities, precision_.leaf_utilities, dev.d_locked,
                     dev.stream);
 
                 std::swap(current_util, next_util);
@@ -1718,7 +1705,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
 
                 // (a) utilities boundary: rows of first owned level of d.
                 int nlc = (int)h_levels[dev.level_begin].second;
-                size_t util_bytes = (size_t)nlc * (size_t)total_node_data_size * precision_size;
+                size_t util_bytes = (size_t)nlc * (size_t)total_node_data_size * gpuBytesPerElement(precision_.utilities);
                 if (util_bytes > 0 && h_stage && pd.d_utilities_in) {
                     hip_copy_to_host(h_stage, current_util, util_bytes, dev.device_id);
                     hip_initialize_device(pd.device_id);
@@ -1741,7 +1728,7 @@ void HipPCfrSolver::runMultiDeviceTrain(const std::vector<float>& root_reach_pro
                     if (leaves_in_level > 0) {
                         int src_off = global_first_leaf - dev.leaf_base;
                         int dst_off = global_first_leaf - pd.leaf_base;
-                        size_t lb = (size_t)leaves_in_level * (size_t)total_node_data_size * precision_size;
+                        size_t lb = (size_t)leaves_in_level * (size_t)total_node_data_size * gpuBytesPerElement(precision_.leaf_utilities);
                         if (src_off >= 0 && dst_off >= 0 && h_stage2 && pd.d_leaf_utilities) {
                             const char* srcp = (const char*)dev.d_leaf_utilities + gpuRowStrideBytes(precision_.leaf_utilities, (size_t)src_off * (size_t)total_node_data_size);
                             hip_copy_to_host(h_stage2, srcp, lb, dev.device_id);
@@ -1834,13 +1821,12 @@ void HipPCfrSolver::logDetectedGpuDevices() {
 }
 
 void HipPCfrSolver::printExpectedVramUsage() {
-    size_t precision_size = gpuBytesPerElement(precision_.trainable_regrets);
     int total_node_data_size = ranges[0].size() + ranges[1].size();
 
-    // 1. Calculate bytes for each discrete allocation
+    // 1. Calculate bytes for each discrete allocation (per-family formats)
     size_t states_bytes = h_states.size() * sizeof(GpuState);
-    size_t regrets_bytes = total_trainable_size * precision_size;
-    size_t cum_strategies_bytes = total_trainable_size * precision_size;
+    size_t regrets_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)total_trainable_size);
+    size_t cum_strategies_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
     size_t locked_bytes = total_trainable_size * sizeof(uint8_t);
 
     int max_level_size = 0;
@@ -1874,7 +1860,12 @@ void HipPCfrSolver::printExpectedVramUsage() {
     qDebug().noquote() << "==================================================";
     qDebug().noquote() << "          VRAM OCCUPATION PREDICTION             ";
     qDebug().noquote() << "==================================================";
-    qDebug().noquote() << "Precision Mode:          " << (precision_.trainable_regrets == GPU_STORAGE_FP16 ? "FP16 (2 Bytes)" : "FP32 (4 Bytes)");
+    qDebug().noquote() << "Precision Preset:        " << gpuPrecisionPresetName(precision_preset_);
+    qDebug().noquote() << "  trainable_regrets: " << gpuStorageFormatName(precision_.trainable_regrets)
+                       << "  trainable_cum: " << gpuStorageFormatName(precision_.trainable_cum)
+                       << "  reach: " << gpuStorageFormatName(precision_.reach)
+                       << "  utilities: " << gpuStorageFormatName(precision_.utilities)
+                       << "  leaf_utilities: " << gpuStorageFormatName(precision_.leaf_utilities);
     qDebug().noquote() << "Total Game States:       " << h_states.size();
     qDebug().noquote() << "Total Trainable Slots:   " << total_trainable_size;
     qDebug().noquote() << "Private Hand Combos:     " << total_node_data_size << " (Ranges OOP + IP)";
@@ -1924,13 +1915,14 @@ void HipPCfrSolver::printExpectedVramUsage() {
         qDebug().noquote() << "==================================================";
         for (int d = 0; d < active_device_count; ++d) {
             const DeviceBuffers& dev = device_buffers[d];
-            size_t local_train_bytes = (size_t)std::max(1, dev.local_trainable_size) * precision_size;
+            size_t local_train_bytes = gpuBufferBytes(precision_.trainable_regrets, (size_t)std::max(1, dev.local_trainable_size));
+            size_t local_cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)std::max(1, dev.local_trainable_size));
             size_t local_locked_bytes = (size_t)std::max(1, (dev.local_trainable_size + 7) / 8);
             size_t reach_bytes = gpuBufferBytes(precision_.reach, (size_t)std::max(1, dev.local_max_level_size) * (size_t)total_node_data_size);
             size_t util_bytes = gpuBufferBytes(precision_.utilities, (size_t)std::max(1, dev.local_max_level_size) * (size_t)total_node_data_size);
             size_t leaf_bytes = gpuBufferBytes(precision_.leaf_utilities, (size_t)std::max(1, dev.local_leaf_count) * (size_t)total_node_data_size);
             size_t slice_bytes = (size_t)std::max(1, dev.local_state_count) * sizeof(GpuState)
-                + 2 * local_train_bytes + local_locked_bytes
+                + local_train_bytes + local_cum_bytes + local_locked_bytes
                 + 2 * reach_bytes + 2 * util_bytes + leaf_bytes
                 + (d == 0 ? gpuBufferBytes(precision_.reach, (size_t)total_node_data_size) : 0)
                 + (size_t)dev.sd_count * sizeof(ShowdownPrecalc)
@@ -1975,18 +1967,16 @@ void HipPCfrSolver::syncStrategiesToCpuTree() {
     if (active_device_count == 1) {
         DeviceBuffers& dev = device_buffers[0];
         int device_id = dev.device_id;
-        // 1. Copy the final cumulative strategy weights back to the host
-        if (use_fp16) {
-            std::vector<half_float::half> temp_fp16(total_trainable_size);
-            hip_copy_to_host(temp_fp16.data(), dev.d_cum_strategies, total_trainable_size * sizeof(uint16_t), device_id);
-
-            // Convert FP16 back to FP32 for CPU storage in parallel
+        // 1. Copy the final cumulative strategy weights back to the host (per-family format)
+        {
+            size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)total_trainable_size);
+            std::vector<uint8_t> cum_storage(cum_bytes);
+            hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
+            std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)total_trainable_size, precision_.trainable_cum);
 #pragma omp parallel for schedule(static)
             for (int i = 0; i < total_trainable_size; ++i) {
-                h_cum_strategies[i] = static_cast<float>(temp_fp16[i]);
+                h_cum_strategies[i] = cum_host[i];
             }
-        } else {
-            hip_copy_to_host(h_cum_strategies.data(), dev.d_cum_strategies, total_trainable_size * sizeof(float), device_id);
         }
     } else {
         // M2a multi-device: sync all streams, then gather each device slice into
@@ -2004,15 +1994,15 @@ void HipPCfrSolver::syncStrategiesToCpuTree() {
             if (n <= 0) continue;
             if (!dev.d_cum_strategies) continue;
             int device_id = dev.device_id;
-            if (use_fp16) {
-                std::vector<half_float::half> tmp(n);
-                hip_copy_to_host(tmp.data(), dev.d_cum_strategies, (size_t)n * sizeof(uint16_t), device_id);
+            {
+                size_t cum_bytes = gpuBufferBytes(precision_.trainable_cum, (size_t)n);
+                std::vector<uint8_t> cum_storage(cum_bytes);
+                hip_copy_to_host(cum_storage.data(), dev.d_cum_strategies, cum_bytes, device_id);
+                std::vector<float> cum_host = gpuStorageToHostFloats(cum_storage.data(), (size_t)n, precision_.trainable_cum);
 #pragma omp parallel for schedule(static)
                 for (int i = 0; i < n; ++i) {
-                    h_cum_strategies[dev.trainable_base + i] = static_cast<float>(tmp[i]);
+                    h_cum_strategies[dev.trainable_base + i] = cum_host[i];
                 }
-            } else {
-                hip_copy_to_host(h_cum_strategies.data() + dev.trainable_base, dev.d_cum_strategies, (size_t)n * sizeof(float), device_id);
             }
         }
     }

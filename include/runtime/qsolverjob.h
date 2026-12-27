@@ -83,5 +83,9 @@ public:
 
     SolverEngine engineType = SolverEngine::GPU_HIP;
     GpuLaunchOptions gpuLaunchOptions;
+    // Variable per-buffer precision. gpuPrecisionConfigSet defaults to false so
+    // existing callers keep the legacy use_halffloats/use_fp16 behaviour.
+    GpuPrecisionConfig gpuPrecisionConfig = GpuPrecisionConfig::fromFp16Toggle(false);
+    bool gpuPrecisionConfigSet = false;
 };
 #endif // QSOLVERJOB_H
