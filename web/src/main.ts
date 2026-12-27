@@ -1,6 +1,8 @@
+import { createSpotSetupPanel } from './components/SpotSetupPanel';
 import { createTelemetryBar } from './components/TelemetryBar';
 import { sharedSolverTelemetry } from './lib/useSolverTelemetry';
 import './styles/telemetryBar.css';
+import './styles/spotSetupPanel.css';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 
@@ -12,14 +14,20 @@ if (app) {
 
   const main = document.createElement('main');
   main.className = 'app-shell__content';
-  main.innerHTML = `
-    <h1 style="margin: 0 0 8px; font-size: 1.75rem;">GPUPokerSolver Studio</h1>
-    <p style="margin: 0; color: var(--muted);">Vite + TypeScript solver workspace scaffold is ready.</p>
-  `;
+  const heading = document.createElement('h1');
+  heading.style.margin = '0 0 12px';
+  heading.style.fontSize = '1.75rem';
+  heading.textContent = 'GPUPokerSolver Studio';
+  main.appendChild(heading);
 
   const telemetryBar = createTelemetryBar({
     store: sharedSolverTelemetry,
     mount: shell,
+  });
+
+  const spotSetupPanel = createSpotSetupPanel({
+    store: sharedSolverTelemetry,
+    mount: main,
   });
 
   shell.appendChild(main);
@@ -28,6 +36,7 @@ if (app) {
   const hot = (import.meta as unknown as { hot?: { dispose: (cb: () => void) => void } }).hot;
   if (hot) {
     hot.dispose(() => {
+      spotSetupPanel.destroy();
       telemetryBar.destroy();
     });
   }
