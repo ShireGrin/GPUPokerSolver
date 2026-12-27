@@ -1,0 +1,45 @@
+<div class="app-shell">
+  <header class="app-topbar">
+    <div class="app-topbar__brand">
+      <span class="app-brand__mark" aria-hidden="true">♠</span>
+      <span class="app-brand__text">
+        <strong>GPUPokerSolver</strong>
+        <small>Studio</small>
+      </span>
+    </div>
+
+    <nav class="app-nav" role="tablist" aria-label="Primary navigation">
+      <button type="button" class="app-nav__tab" data-view="tourneys" role="tab" aria-selected="false">Tourneys</button>
+      <button type="button" class="app-nav__tab" data-view="setup" role="tab" aria-selected="false">Setup &amp; Solve</button>
+      <button type="button" class="app-nav__tab" data-view="strategy" role="tab" aria-selected="false">Strategy &amp; Lock</button>
+    </nav>
+
+    <div class="solver-status" data-solver-status aria-live="polite">
+      <button type="button" class="solver-status__connection" data-connection-button aria-haspopup="dialog" aria-expanded="false" title="Edit solver server URL">
+        <span class="solver-status__dot" data-connection-dot aria-hidden="true"></span>
+        <span data-connection-label>Connecting</span>
+      </button>
+      <span class="solver-status__state" data-state-pill>Idle</span>
+      <div class="solver-status__gpus" data-gpu-strip></div>
+      <span class="solver-stat"><span>Iter</span><strong data-iter>0</strong></span>
+      <span class="solver-stat"><span>Exploit</span><strong data-exploit>—</strong></span>
+      <span class="solver-stat"><span>Elapsed</span><strong data-elapsed>0s</strong></span>
+    </div>
+
+    <div class="solver-url-popover" data-url-popover role="dialog" aria-label="Solver server URL" hidden>
+      <label for="solver-url-input">Solver server URL</label>
+      <input id="solver-url-input" class="input" type="url" data-url-input spellcheck="false" />
+      <div class="solver-url-popover__actions">
+        <button type="button" class="btn btn--primary" data-url-save>Save</button>
+        <button type="button" class="btn btn--ghost" data-url-reset>Default</button>
+        <button type="button" class="btn btn--ghost" data-url-cancel>Cancel</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-views" data-view-host>
+    <section class="app-view" data-view-panel="tourneys" hidden></section>
+    <section class="app-view" data-view-panel="setup" hidden></section>
+    <section class="app-view" data-view-panel="strategy" hidden></section>
+  </main>
+</div>

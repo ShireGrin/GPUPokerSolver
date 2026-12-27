@@ -1,0 +1,319 @@
+/* Modular application shell: sticky compact top bar + full-width view switching. */
+
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* ── Top bar ─────────────────────────────────────────────────────────── */
+.app-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  background: rgba(15, 21, 29, 0.94);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.app-topbar__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.app-brand__mark {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.app-brand__text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.1;
+}
+
+.app-brand__text strong {
+  font-size: var(--text-base);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.app-brand__text small {
+  font-size: var(--text-xs);
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* ── Primary navigation (exactly 3 tabs) ─────────────────────────────── */
+.app-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  flex: none;
+}
+
+.app-nav__tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.app-nav__tab:hover {
+  color: var(--text);
+  background: var(--panel-hover);
+}
+
+.app-nav__tab[aria-selected='true'],
+.app-nav__tab.is-active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+/* ── Solver status + GPU VRAM strip ──────────────────────────────────── */
+.solver-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-left: auto;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.solver-status__connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.solver-status__connection:hover {
+  border-color: var(--accent);
+}
+
+.solver-status__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex: none;
+}
+
+.solver-status__dot--online { background: var(--success); }
+.solver-status__dot--connecting { background: var(--warning); animation: shell-pulse 1.2s ease-in-out infinite; }
+.solver-status__dot--offline { background: var(--danger); }
+
+@keyframes shell-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.solver-status__state {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  background: var(--panel-2);
+  color: var(--text-muted);
+}
+
+.solver-status__state--solving,
+.solver-status__state--building {
+  background: var(--info-bg);
+  color: var(--info);
+  border-color: var(--info);
+}
+
+.solver-status__state--solved {
+  background: var(--success-bg);
+  color: var(--success);
+  border-color: var(--success);
+}
+
+.solver-status__state--error {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.solver-status__gpus {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.shell-gpu {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.shell-gpu__label {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+}
+
+.shell-gpu__track {
+  position: relative;
+  display: inline-block;
+  width: 64px;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.shell-gpu__fill {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #2f81f7, #58a6ff);
+}
+
+.shell-gpu__value {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.solver-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.solver-stat > span {
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.solver-stat > strong {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+/* ── Editable server URL popover ─────────────────────────────────────── */
+.solver-url-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 16px;
+  z-index: 60;
+  width: min(340px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--panel);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+}
+
+.solver-url-popover[hidden] {
+  display: none;
+}
+
+.solver-url-popover label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.solver-url-popover__actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* ── Full-width active view switching ────────────────────────────────── */
+.app-views {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.app-view {
+  width: 100%;
+  min-width: 0;
+  padding: 20px 20px 48px;
+}
+
+.app-view[hidden] {
+  display: none;
+}
+
+@media (max-width: 1100px) {
+  .solver-status {
+    margin-left: 0;
+    width: 100%;
+  }
+}
+
+@media (max-width: 720px) {
+  .app-topbar {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .app-nav {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .app-view {
+    padding: 16px 12px 32px;
+  }
+}
