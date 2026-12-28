@@ -286,6 +286,78 @@ export interface StatsRangesResponse {
 
 export type StatsRangeAction = 'all' | 'vpip' | 'pfr' | 'rfi' | 'call' | 'limp';
 
+export type AutoEvRangeMode = 'gto' | 'cluster';
+export type AutoEvEngine = 'gpu_hip' | 'cpu_pcfr';
+export type AutoEvPrecision = 'bf16' | 'fp16' | 'fp32' | 'mixed_fp8';
+export type AutoEvState = 'idle' | 'running' | 'stopping' | 'completed' | 'stopped' | 'failed';
+
+export interface AutoEvStartRequest {
+  player: string;
+  id_tourney?: number | null;
+  limit?: number;
+  mode?: 'smart' | 'flop_hu' | 'all';
+  range_mode?: AutoEvRangeMode;
+  engine?: AutoEvEngine;
+  precision?: AutoEvPrecision;
+  iterations?: number;
+  accuracy?: number;
+  force?: boolean;
+}
+
+export interface AutoEvStartResponse {
+  status: 'started';
+  job_id: string;
+}
+
+export interface AutoEvLogEntry {
+  seq: number;
+  ts: number;
+  level: string;
+  message: string;
+}
+
+export interface AutoEvStatusResponse {
+  state: AutoEvState;
+  job_id: string | null;
+  player: string | null;
+  id_tourney: number | null;
+  processed: number;
+  total: number;
+  succeeded: number;
+  failed: number;
+  current_hand_id: number | null;
+  started_at: number | null;
+  finished_at: number | null;
+  error: string | null;
+  logs: AutoEvLogEntry[];
+  next_seq: number;
+}
+
+export interface AutoEvStopResponse {
+  status: 'stopping' | 'idle';
+}
+
+export interface AutoEvResultRow {
+  id_decision: number;
+  id_hand: number;
+  id_player?: number;
+  street?: string | null;
+  action_sequence?: string | null;
+  action_taken?: string | null;
+  gto_action?: string | null;
+  ev_action?: number | null;
+  ev_gto?: number | null;
+  ev_loss?: number | null;
+  player_name?: string | null;
+  hand_no?: string | number | null;
+  board?: string | null;
+  id_tourney?: number | null;
+}
+
+export interface AutoEvResultsResponse {
+  results: AutoEvResultRow[];
+}
+
 export class CompanionApiError extends Error {
   readonly status: number;
   readonly statusText: string;
@@ -494,5 +566,34 @@ export class CompanionClient {
       action: params.action,
     });
     return this.request<StatsRangesResponse>(`/stats/ranges${query}`);
+  }
+
+  startAutoEv(payload: AutoEvStartRequest): Promise<AutoEvStartResponse> {
+    return this.request<AutoEvStartResponse>('/auto-ev/start', {
+      method: 'POST',
+      body: payload,
+    });
+  }
+
+  getAutoEvStatus(sinceSeq = 0): Promise<AutoEvStatusResponse> {
+    const query = buildQuery({ since_seq: sinceSeq });
+    return this.request<AutoEvStatusResponse>(`/auto-ev/status${query}`);
+  }
+
+  stopAutoEv(): Promise<AutoEvStopResponse> {
+    return this.request<AutoEvStopResponse>('/auto-ev/stop', { method: 'POST' });
+  }
+
+  getAutoEvResults(params: {
+    player?: string;
+    id_tourney?: number;
+    limit?: number;
+  } = {}): Promise<AutoEvResultsResponse> {
+    const query = buildQuery({
+      player: params.player,
+      id_tourney: params.id_tourney,
+      limit: params.limit,
+    });
+    return this.request<AutoEvResultsResponse>(`/auto-ev/results${query}`);
   }
 }

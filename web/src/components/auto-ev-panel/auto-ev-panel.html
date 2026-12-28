@@ -1,0 +1,114 @@
+<section class="auto-ev" data-auto-ev-panel>
+  <header class="auto-ev__header">
+    <div class="auto-ev__titles">
+      <h2 class="auto-ev__title">Auto-EV Batch</h2>
+      <span class="auto-ev__state" data-auto-ev-state>Idle</span>
+    </div>
+    <div class="auto-ev__summary" data-auto-ev-summary>No active job</div>
+  </header>
+
+  <form class="auto-ev__controls" data-auto-ev-form>
+    <div class="auto-ev__field auto-ev__field--wide">
+      <label class="auto-ev__label" for="auto-ev-player">Hero player</label>
+      <input id="auto-ev-player" class="input" type="text" data-auto-ev-player placeholder="Hero player name" autocomplete="off" />
+    </div>
+
+    <div class="auto-ev__field">
+      <label class="auto-ev__label" for="auto-ev-scope">Scope</label>
+      <select id="auto-ev-scope" class="input" data-auto-ev-scope>
+        <option value="tourney">Selected Tourney</option>
+        <option value="recent">All Recent</option>
+      </select>
+    </div>
+
+    <div class="auto-ev__field">
+      <label class="auto-ev__label" for="auto-ev-limit">Limit (1–200)</label>
+      <input id="auto-ev-limit" class="input" type="number" min="1" max="200" step="1" value="20" data-auto-ev-limit />
+    </div>
+
+    <div class="auto-ev__field">
+      <label class="auto-ev__label" for="auto-ev-range">Range</label>
+      <select id="auto-ev-range" class="input" data-auto-ev-range>
+        <option value="gto">GTO Baseline</option>
+        <option value="cluster">Villain Cluster</option>
+      </select>
+    </div>
+
+    <div class="auto-ev__field">
+      <label class="auto-ev__label" for="auto-ev-engine">Engine</label>
+      <select id="auto-ev-engine" class="input" data-auto-ev-engine>
+        <option value="gpu_hip">gpu_hip</option>
+        <option value="cpu_pcfr">cpu_pcfr</option>
+      </select>
+    </div>
+
+    <div class="auto-ev__field">
+      <label class="auto-ev__label" for="auto-ev-precision">Precision</label>
+      <select id="auto-ev-precision" class="input" data-auto-ev-precision>
+        <option value="bf16">bf16</option>
+        <option value="fp16">fp16</option>
+        <option value="fp32">fp32</option>
+        <option value="mixed_fp8">mixed_fp8</option>
+      </select>
+    </div>
+
+    <div class="auto-ev__field">
+      <label class="auto-ev__label" for="auto-ev-iterations">Iterations</label>
+      <input id="auto-ev-iterations" class="input" type="number" min="1" step="1" value="500" data-auto-ev-iterations />
+    </div>
+
+    <div class="auto-ev__actions">
+      <button type="submit" class="btn btn--primary" data-auto-ev-start>Start Auto-EV</button>
+      <button type="button" class="btn btn--danger" data-auto-ev-stop disabled>Stop</button>
+    </div>
+  </form>
+
+  <p class="auto-ev__error" data-auto-ev-error hidden></p>
+
+  <div class="auto-ev__progress-block">
+    <div class="auto-ev__progress-head">
+      <span data-auto-ev-progress-label>0 / 0 processed</span>
+      <span data-auto-ev-progress-counts>0 succeeded · 0 failed</span>
+    </div>
+    <div class="auto-ev__progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-auto-ev-progress-bar>
+      <div class="auto-ev__progress-fill" data-auto-ev-progress-fill style="width: 0%"></div>
+    </div>
+  </div>
+
+  <div class="auto-ev__log-block">
+    <div class="auto-ev__log-head">
+      <h3 class="auto-ev__section-title">Log</h3>
+      <div class="auto-ev__log-controls">
+        <button type="button" class="btn btn--ghost auto-ev__log-btn" data-auto-ev-log-clear>Clear</button>
+        <button type="button" class="btn btn--ghost auto-ev__log-btn" data-auto-ev-log-refresh>Refresh</button>
+      </div>
+    </div>
+    <div class="auto-ev__terminal" data-auto-ev-log-terminal role="log" aria-live="polite" aria-atomic="false"></div>
+    <p class="auto-ev__empty" data-auto-ev-log-empty>No log entries yet.</p>
+  </div>
+
+  <div class="auto-ev__results-block">
+    <div class="auto-ev__log-head">
+      <h3 class="auto-ev__section-title">Recent Results</h3>
+      <button type="button" class="btn btn--ghost auto-ev__log-btn" data-auto-ev-results-refresh>Refresh</button>
+    </div>
+    <div class="auto-ev__table-wrap">
+      <table class="auto-ev__table">
+        <thead>
+          <tr>
+            <th>Hand #</th>
+            <th>Street</th>
+            <th>Hero Action</th>
+            <th>GTO Action</th>
+            <th>EV Action</th>
+            <th>EV GTO</th>
+            <th>EV Loss BB</th>
+          </tr>
+        </thead>
+        <tbody data-auto-ev-results-body>
+          <tr class="auto-ev__row-empty"><td colspan="7">No results yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
