@@ -810,6 +810,10 @@ def test_stats_ranges_endpoint(monkeypatch):
     assert body["hands"]["AA"]["freq"] == pytest.approx(1.0)
     assert body["hands"]["AKo"]["freq"] == pytest.approx(0.5)
     assert body["hands"]["KQs"]["freq"] == pytest.approx(0.5)
+    # EV bb/100 is normalized over all dealt hands (accounting for played + folded hands):
+    # AKo: dealt=40, ev_bb=2.0 -> 5.0 bb/100 (not 10.0 from dividing by played=20)
+    assert body["hands"]["AKo"]["ev_bb_per_100"] == pytest.approx(5.0)
+    assert body["hands"]["AA"]["ev_bb_per_100"] == pytest.approx(40.0)
     range_parts = dict(p.split(":") for p in body["range_text"].split(","))
     assert float(range_parts["AA"]) == pytest.approx(1.0)
     assert float(range_parts["AKo"]) == pytest.approx(0.5)

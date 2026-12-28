@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from cache import cache_get, cache_set, make_cache_key
 from db import pt4_connection, solver_connection
 
 logger = logging.getLogger(__name__)
@@ -226,6 +227,7 @@ def get_stats_summary(
     date_from: str | None = None,
     date_to: str | None = None,
     tourney_id: int | None = None,
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Return overall stats, per-position breakdown and per-stack breakdown."""
     filters = {
@@ -240,6 +242,12 @@ def get_stats_summary(
         "tourney_id": tourney_id,
     }
     where, params = _build_where(filters)
+
+    cache_key = make_cache_key("summary", {"db": db, **filters})
+    if not refresh:
+        cached = cache_get(cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
 
     try:
         with pt4_connection(db) as conn:
@@ -361,11 +369,13 @@ def get_stats_summary(
             }
         )
 
-    return {
+    result = {
         "overall": overall,
         "by_position": by_position,
         "by_stack": by_stack,
     }
+    cache_set(cache_key, result)
+    return {**result, "cached": False}
 
 
 def _action_condition(action: str) -> str:
@@ -394,6 +404,7 @@ def get_stats_ranges(
     date_to: str | None = None,
     tourney_id: int | None = None,
     action: str = "all",
+    refresh: bool = False,
 ) -> dict[str, Any]:
     """Return per-hand-class frequency stats and a TexasSolver range_text."""
     if action not in RANGE_ACTIONS:
@@ -412,6 +423,12 @@ def get_stats_ranges(
     }
     where, params = _build_where(filters)
     act_cond = _action_condition(action)
+
+    cache_key = make_cache_key("ranges", {"db": db, "action": action, **filters})
+    if not refresh:
+        cached = cache_get(cache_key)
+        if cached is not None:
+            return {**cached, "cached": True}
 
     try:
         with pt4_connection(db) as conn:
@@ -462,8 +479,8 @@ def get_stats_ranges(
             "freq": freq,
             "net_bb": round(net_bb, 2),
             "ev_bb": round(ev_bb, 2),
-            "bb_per_100": round((net_bb / played) * 100.0, 2) if played else 0.0,
-            "ev_bb_per_100": round((ev_bb / played) * 100.0, 2) if played else 0.0,
+            "bb_per_100": round((net_bb / dealt) * 100.0, 2) if dealt else 0.0,
+            "ev_bb_per_100": round((ev_bb / dealt) * 100.0, 2) if dealt else 0.0,
         }
 
     range_parts = [
@@ -471,10 +488,12 @@ def get_stats_ranges(
     ]
     range_text = ",".join(range_parts)
 
-    return {
+    result = {
         "hands": hands,
         "total_dealt": total_dealt,
         "total_played": total_played,
         "vpip_pct": round((total_played / total_dealt) * 100.0, 2) if total_dealt else 0.0,
         "range_text": range_text,
     }
+    cache_set(cache_key, result)
+    return {**result, "cached": False}

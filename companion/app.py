@@ -708,6 +708,7 @@ def stats_summary(
     date_from: str | None = Query(default=None),
     date_to: str | None = Query(default=None),
     tourney_id: int | None = Query(default=None),
+    refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
     try:
         return get_stats_summary(
@@ -721,6 +722,7 @@ def stats_summary(
             date_from=date_from,
             date_to=date_to,
             tourney_id=tourney_id,
+            refresh=refresh,
         )
     except StatsError as exc:
         detail = str(exc)
@@ -745,6 +747,7 @@ def stats_ranges(
     date_to: str | None = Query(default=None),
     tourney_id: int | None = Query(default=None),
     action: str = Query(default="vpip"),
+    refresh: bool = Query(default=False),
 ) -> dict[str, Any]:
     try:
         return get_stats_ranges(
@@ -759,6 +762,7 @@ def stats_ranges(
             date_to=date_to,
             tourney_id=tourney_id,
             action=action,
+            refresh=refresh,
         )
     except StatsError as exc:
         detail = str(exc)
