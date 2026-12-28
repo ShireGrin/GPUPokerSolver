@@ -290,7 +290,10 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       gb < 0.1 ? `${(gb * 1024).toFixed(1)} MB` : `${gb.toFixed(2)} GB`;
     if ('per_device_gb' in est) {
       const gpu = est as GpuEstimateResponse;
-      vramBody.innerHTML = `<p><strong>${fmtMem(gpu.total_gb)}</strong> total · ${fmtMem(gpu.per_device_gb)} / GPU · ${gpu.gpu_count} GPU(s)</p><p class="setup-muted">${gpu.precision} · System RAM ${gpu.system_ram_gb.toFixed(1)} GB</p>`;
+      const perGpuLine = gpu.devices && gpu.devices.length > 1
+        ? `<p class="setup-muted">${gpu.devices.map((d) => `GPU ${d.device_id}: ${fmtMem(d.slice_gb)}${d.free_gb !== undefined ? ` / ${fmtMem(d.free_gb)} free` : ''}`).join(' · ')}</p>`
+        : '';
+      vramBody.innerHTML = `<p><strong>${fmtMem(gpu.total_gb)}</strong> total · ${fmtMem(gpu.per_device_gb)} / GPU · ${gpu.gpu_count} GPU(s)</p>${perGpuLine}<p class="setup-muted">${gpu.precision} · System RAM ${gpu.system_ram_gb.toFixed(1)} GB</p>`;
     } else {
       vramBody.innerHTML = `<p><strong>${fmtMem(est.cpu_gb)}</strong> CPU PCFR</p><p class="setup-muted">System RAM ${est.system_ram_gb.toFixed(1)} GB</p>`;
     }
@@ -312,6 +315,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
           ? 'Building tree...'
           : 'No active solve.';
     exploreBtn.disabled = !snap.health?.has_tree;
+    exploreBtn.textContent = snap.health?.has_tree && snap.state === 'idle'
+      ? 'Node Lock / Explore →'
+      : 'Explore Strategy →';
     if (saveSolveBtn) saveSolveBtn.disabled = snap.state !== 'solved';
     if (stopBtn) stopBtn.hidden = snap.state !== 'solving' && snap.state !== 'building';
     if (startBtn) startBtn.disabled = snap.state === 'solving' || snap.state === 'building';
@@ -382,11 +388,14 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     state.status = 'Estimating VRAM...';
     state.error = null;
     renderStatus();
+    const availableGpus = Math.max(1, sharedSolverTelemetry.getSnapshot().gpus.length || 2);
+    const gpuCount = state.gpuMode === 'single' ? 1 : availableGpus;
     const requestEstimate = () =>
       client.estimateTree({
         engine: state.engine,
         precision: state.precision,
         gpu_mode: state.gpuMode,
+        gpu_count: gpuCount,
         board: picker ? boardString(picker) : undefined,
         range_oop: rangeText.oop,
         range_ip: rangeText.ip,

@@ -123,17 +123,8 @@ if (root) {
     }
   });
 
-  // "Explore Strategy ->" from Setup & Solve switches to the explorer tab.
+  // "Explore Strategy ->" / "Node Lock ->" from Setup & Solve switches to the explorer tab.
   window.addEventListener('setup:explore-strategy', () => {
     shell.setView('strategy');
-  });
-
-  // When a tree becomes available after initial setup, default into Strategy Studio.
-  let switchedToStrategy = initialHasTree;
-  sharedSolverTelemetry.subscribe((snap) => {
-    if (!switchedToStrategy && snap.health?.has_tree) {
-      switchedToStrategy = true;
-      shell.setView('strategy');
-    }
   });
 }

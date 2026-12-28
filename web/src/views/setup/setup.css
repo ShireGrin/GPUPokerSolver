@@ -295,6 +295,10 @@
   white-space: nowrap;
 }
 
+.sizing-table__head > span:last-child {
+  text-align: right;
+}
+
 .sizing-street {
   padding: 6px 0;
   border-top: 1px solid var(--border, #30363d);
@@ -329,16 +333,19 @@
 
 .sizing-allin-row {
   display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  width: 100%;
 }
 
 .sizing-allin {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  max-width: 62px;
   font-size: 0.64rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
