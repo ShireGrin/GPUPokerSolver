@@ -16,6 +16,7 @@ quickly and does not require GPU/HIP hardware.
 """
 
 import argparse
+import base64
 import json
 import os
 import socket
@@ -336,6 +337,70 @@ def _run_smoke_checks(base_url, proc, log_file, engine, iterations, timeout_s):
         assert "type" in body, "/solve/node missing type"
         assert "strategy" in body, "/solve/node missing strategy"
         print(f"[test_server] /solve/node ok: type={body.get('type')}")
+
+        # ---- Live solver log ring buffer ----------------------------------
+        status, logs_body = http_json(base_url + "/solve/logs")
+        assert_eq(status, 200, "GET /solve/logs HTTP status")
+        assert isinstance(logs_body.get("lines"), list), "/solve/logs missing lines list"
+        assert "next_seq" in logs_body, "/solve/logs missing next_seq"
+        print(f"[test_server] /solve/logs ok: {len(logs_body['lines'])} lines")
+
+        status, clear_body = http_json(base_url + "/solve/logs/clear", "POST", {})
+        assert_eq(status, 200, "POST /solve/logs/clear HTTP status")
+        assert_eq(clear_body.get("status"), "ok", "/solve/logs/clear status")
+        assert "next_seq" in clear_body, "/solve/logs/clear missing next_seq"
+        print(f"[test_server] /solve/logs/clear ok: {clear_body!r}")
+
+        # ---- Compact saved solves export/import round-trip ----------------
+        status, export_body = http_json(base_url + "/solve/export", "POST", {}, timeout=60.0)
+        assert_eq(status, 200, "POST /solve/export HTTP status")
+        assert_eq(export_body.get("status"), "ok", "/solve/export status")
+        blob_b64 = export_body.get("blob_b64")
+        config_text = export_body.get("config_text")
+        assert isinstance(blob_b64, str) and blob_b64, "/solve/export missing blob_b64"
+        assert isinstance(config_text, str) and config_text, "/solve/export missing config_text"
+        assert export_body.get("size_bytes", 0) > 0, "/solve/export size_bytes must be > 0"
+        base64.b64decode(blob_b64)
+        print(f"[test_server] /solve/export ok: {export_body.get('size_bytes')} bytes")
+
+        status, pre_import_body = http_json(base_url + "/solve/node")
+        assert_eq(status, 200, "/solve/node pre-import HTTP status")
+        pre_import_strategy = pre_import_body.get("strategy")
+
+        import_payload = {"blob_b64": blob_b64, "config_text": config_text}
+        status, import_body = http_json(
+            base_url + "/solve/import", "POST", import_payload, timeout=60.0
+        )
+        assert_eq(status, 200, "POST /solve/import HTTP status")
+        assert_eq(import_body.get("status"), "ok", "/solve/import status")
+        assert "board" in import_body, "/solve/import missing board"
+        assert "round" in import_body, "/solve/import missing round"
+        assert "exploitability" in import_body, "/solve/import missing exploitability"
+        print(f"[test_server] /solve/import ok: {import_body!r}")
+
+        status, post_import_body = http_json(base_url + "/solve/node")
+        assert_eq(status, 200, "/solve/node post-import HTTP status")
+        post_import_strategy = post_import_body.get("strategy")
+        assert post_import_strategy is not None, "/solve/node post-import missing strategy"
+
+        def _flatten(values):
+            out = []
+            for item in values:
+                if isinstance(item, list):
+                    out.extend(_flatten(item))
+                elif isinstance(item, (int, float)):
+                    out.append(float(item))
+            return out
+
+        if pre_import_strategy is not None:
+            pre_flat = _flatten(pre_import_strategy)
+            post_flat = _flatten(post_import_strategy)
+            assert_eq(len(post_flat), len(pre_flat), "/solve/node strategy length after import")
+            for idx, (a, b) in enumerate(zip(pre_flat, post_flat)):
+                assert abs(a - b) < 1e-4, (
+                    f"/solve/node strategy mismatch after import at {idx}: {a!r} vs {b!r}"
+                )
+        print("[test_server] /solve/import strategy round-trip ok")
 
         print("[test_server] SMOKE TEST PASSED")
     finally:

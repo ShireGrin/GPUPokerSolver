@@ -67,6 +67,10 @@ public:
     int boundPort() const { return bound_port_; }
     const std::string& lastError() const { return last_error_; }
 
+    // Appends one line to the shared, process-wide solver log ring buffer.
+    // Called by the Qt message handler installed in server mode. Never throws.
+    static void appendLogLine(const char* level, const char* text);
+
 private:
     // ---- HTTP plumbing -----------------------------------------------------
     struct HttpRequest {
@@ -104,6 +108,10 @@ private:
     void handleSolveStop(int client_fd);
     void handleSolveNode(const HttpRequest& request, int client_fd);
     void handleSolveLock(const HttpRequest& request, int client_fd);
+    void handleSolveLogs(const HttpRequest& request, int client_fd);
+    void handleSolveLogsClear(int client_fd);
+    void handleSolveExport(int client_fd);
+    void handleSolveImport(const HttpRequest& request, int client_fd);
 
     // Applies stored node locks to the freshly built solver. Called on the
     // solver worker thread before train(). Never touches solver_ directly.
@@ -137,6 +145,8 @@ private:
     std::string tree_range_oop_;
     std::string tree_range_ip_;
     int tree_round_ = 0;
+    // Raw JSON body of the last successful /tree/build request.
+    std::string tree_config_json_;
 
     // Owned solver session. Recreated on every successful /tree/build.
     std::unique_ptr<PokerSolver> solver_;

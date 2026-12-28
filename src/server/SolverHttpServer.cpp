@@ -12,9 +12,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <deque>
+#include <fstream>
+#include <mutex>
+#include <random>
 #include <sstream>
 
 #include "include/json.hpp"
@@ -154,6 +159,114 @@ std::string formatGb(double value) {
 }
 
 }  // namespace
+
+namespace {
+
+const char kBase64Alphabet[] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+std::string base64Encode(const std::string& input) {
+    std::string output;
+    output.reserve(((input.size() + 2) / 3) * 4);
+    size_t i = 0;
+    while (i + 3 <= input.size()) {
+        unsigned int chunk = (static_cast<unsigned char>(input[i]) << 16) |
+                             (static_cast<unsigned char>(input[i + 1]) << 8) |
+                             static_cast<unsigned char>(input[i + 2]);
+        output.push_back(kBase64Alphabet[(chunk >> 18) & 0x3F]);
+        output.push_back(kBase64Alphabet[(chunk >> 12) & 0x3F]);
+        output.push_back(kBase64Alphabet[(chunk >> 6) & 0x3F]);
+        output.push_back(kBase64Alphabet[chunk & 0x3F]);
+        i += 3;
+    }
+    size_t remaining = input.size() - i;
+    if (remaining == 1) {
+        unsigned int chunk = static_cast<unsigned char>(input[i]) << 16;
+        output.push_back(kBase64Alphabet[(chunk >> 18) & 0x3F]);
+        output.push_back(kBase64Alphabet[(chunk >> 12) & 0x3F]);
+        output.push_back('=');
+        output.push_back('=');
+    } else if (remaining == 2) {
+        unsigned int chunk = (static_cast<unsigned char>(input[i]) << 16) |
+                             (static_cast<unsigned char>(input[i + 1]) << 8);
+        output.push_back(kBase64Alphabet[(chunk >> 18) & 0x3F]);
+        output.push_back(kBase64Alphabet[(chunk >> 12) & 0x3F]);
+        output.push_back(kBase64Alphabet[(chunk >> 6) & 0x3F]);
+        output.push_back('=');
+    }
+    return output;
+}
+
+bool base64Decode(const std::string& input, std::string& output) {
+    int decode_table[256];
+    for (int i = 0; i < 256; ++i) decode_table[i] = -1;
+    for (int i = 0; i < 64; ++i) {
+        decode_table[static_cast<unsigned char>(kBase64Alphabet[i])] = i;
+    }
+    output.clear();
+    output.reserve((input.size() / 4) * 3);
+    unsigned int accumulator = 0;
+    int bits = 0;
+    for (unsigned char c : input) {
+        if (c == ' ' || c == '\n' || c == '\r' || c == '\t') continue;
+        if (c == '=') break;
+        int value = decode_table[c];
+        if (value < 0) return false;
+        accumulator = (accumulator << 6) | static_cast<unsigned int>(value);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            output.push_back(static_cast<char>((accumulator >> bits) & 0xFF));
+        }
+    }
+    return true;
+}
+
+constexpr size_t kLogRingCapacity = 500;
+
+struct LogEntry {
+    uint64_t seq = 0;
+    std::string level;
+    std::string text;
+};
+
+struct LogRing {
+    std::mutex mutex;
+    std::deque<LogEntry> entries;
+    uint64_t next_seq = 1;
+};
+
+LogRing& logRing() {
+    static LogRing ring;
+    return ring;
+}
+
+void appendLogEntryLocked(const char* level, const std::string& text) {
+    LogRing& ring = logRing();
+    LogEntry entry;
+    entry.seq = ring.next_seq++;
+    entry.level = level ? level : "info";
+    entry.text = text;
+    ring.entries.push_back(std::move(entry));
+    while (ring.entries.size() > kLogRingCapacity) {
+        ring.entries.pop_front();
+    }
+}
+
+std::string makeTempPath(const std::string& extension) {
+    std::random_device rd;
+    std::ostringstream stream;
+    stream << "gpusolver_" << ::getpid() << '_' << rd() << '_' << extension;
+    return "/tmp/" + stream.str();
+}
+
+}  // namespace
+
+void SolverHttpServer::appendLogLine(const char* level, const char* text) {
+    LogRing& ring = logRing();
+    std::lock_guard<std::mutex> guard(ring.mutex);
+    appendLogEntryLocked(level, text ? text : "");
+}
 
 const char* SolverHttpServer::stateName(State state) {
     switch (state) {
@@ -366,7 +479,7 @@ bool SolverHttpServer::readRequest(int client_fd, HttpRequest& request, int& err
             break;
         }
         body.append(chunk, static_cast<size_t>(got));
-        if (body.size() > 64ull * 1024ull * 1024ull) {
+        if (body.size() > 128ull * 1024ull * 1024ull) {
             error_status = 400;
             error_message = "request body too large";
             return false;
@@ -496,6 +609,34 @@ void SolverHttpServer::routeRequest(const HttpRequest& request, int client_fd) {
             return;
         }
         handleSolveLock(request, client_fd);
+        return;
+    }
+    if (path == "/solve/logs" && method == "GET") {
+        handleSolveLogs(request, client_fd);
+        return;
+    }
+    if (path == "/solve/logs/clear") {
+        if (method != "POST") {
+            writeJsonError(client_fd, 405, "method not allowed");
+            return;
+        }
+        handleSolveLogsClear(client_fd);
+        return;
+    }
+    if (path == "/solve/export") {
+        if (method != "POST") {
+            writeJsonError(client_fd, 405, "method not allowed");
+            return;
+        }
+        handleSolveExport(client_fd);
+        return;
+    }
+    if (path == "/solve/import") {
+        if (method != "POST") {
+            writeJsonError(client_fd, 405, "method not allowed");
+            return;
+        }
+        handleSolveImport(request, client_fd);
         return;
     }
 
@@ -639,6 +780,8 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
         writeJsonError(client_fd, 400, std::string("invalid JSON body: ") + exc.what());
         return;
     }
+
+    const std::string tree_config_json = request.body.empty() ? body.dump() : request.body;
 
     auto requireFloat = [&](const char* key, float& out) -> bool {
         if (!body.contains(key) || !body[key].is_number()) return false;
@@ -859,6 +1002,7 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
             tree_range_oop_ = range_oop;
             tree_range_ip_ = range_ip;
             tree_round_ = current_round;
+            tree_config_json_ = tree_config_json;
             auto finished = std::chrono::steady_clock::now();
             elapsed_ms_ = std::chrono::duration_cast<std::chrono::milliseconds>(finished - started).count();
             setStateLocked(State::Idle);
@@ -1660,4 +1804,407 @@ void SolverHttpServer::reapplyLockedStrategies(PokerSolver& ps, int use_halffloa
             // ignore individual lock failures
         }
     }
+}
+
+namespace {
+
+json parseJsonObjectOrEmpty(const std::string& body, std::string& error) {
+    if (body.empty()) return json::object();
+    try {
+        json parsed = json::parse(body);
+        if (!parsed.is_object()) {
+            error = "JSON body must be an object";
+            return json();
+        }
+        return parsed;
+    } catch (const std::exception& exc) {
+        error = std::string("invalid JSON body: ") + exc.what();
+        return json();
+    }
+}
+
+std::string jsonStringOr(const json& obj, const char* key, const std::string& fallback) {
+    if (obj.is_object() && obj.contains(key) && obj[key].is_string()) {
+        return obj[key].get<std::string>();
+    }
+    return fallback;
+}
+
+bool jsonFloatOr(const json& obj, const char* key, float& out) {
+    if (obj.is_object() && obj.contains(key) && obj[key].is_number()) {
+        out = obj[key].get<float>();
+        return true;
+    }
+    return false;
+}
+
+// Rebuilds a PokerSolver (tree + solver) from a tree-build JSON config,
+// mirroring handleTreeBuild without running a solve.
+std::unique_ptr<PokerSolver> buildSolverFromJsonConfig(const json& cfg, int max_iterations,
+                                                       const std::string& mode,
+                                                       const std::string& resource_dir,
+                                                       std::string& error) {
+    if (!cfg.is_object()) {
+        error = "config_text must be a JSON object";
+        return nullptr;
+    }
+    float pot = 0.0f;
+    float effective_stack = 0.0f;
+    if (!jsonFloatOr(cfg, "pot", pot) || pot <= 0.0f) {
+        error = "config_text missing or invalid 'pot'";
+        return nullptr;
+    }
+    if (!jsonFloatOr(cfg, "effective_stack", effective_stack) || effective_stack <= 0.0f) {
+        error = "config_text missing or invalid 'effective_stack'";
+        return nullptr;
+    }
+    std::string board = jsonStringOr(cfg, "board", "");
+    std::vector<std::string> board_cards = splitCommaTrim(board);
+    board_cards.erase(std::remove_if(board_cards.begin(), board_cards.end(),
+                                     [](const std::string& c) { return c.empty(); }),
+                      board_cards.end());
+    if (board_cards.size() != 3 && board_cards.size() != 4 && board_cards.size() != 5) {
+        error = "config_text 'board' must contain 3, 4 or 5 cards";
+        return nullptr;
+    }
+    std::string range_oop = jsonStringOr(cfg, "range_oop", "");
+    std::string range_ip = jsonStringOr(cfg, "range_ip", "");
+    if (range_oop.empty() || range_ip.empty()) {
+        error = "config_text missing 'range_oop' or 'range_ip'";
+        return nullptr;
+    }
+
+    // Mirror the default bet-size settings used by handleTreeBuild so the
+    // rebuilt tree matches the one the solve was trained on.
+    auto readSizes = [](const json& node, std::vector<float>& out) {
+        if (!node.is_array()) return;
+        out.clear();
+        for (const auto& entry : node) {
+            if (entry.is_number()) out.push_back(entry.get<float>());
+        }
+    };
+    auto readPlayerStreet = [&](const json& player, const char* street,
+                                std::vector<float>& bets,
+                                std::vector<float>& raises,
+                                std::vector<float>& donks,
+                                bool& allin) {
+        if (!player.is_object() || !player.contains(street) || !player[street].is_object()) return;
+        const json& node = player[street];
+        if (node.contains("bet")) readSizes(node["bet"], bets);
+        if (node.contains("raise")) readSizes(node["raise"], raises);
+        if (node.contains("donk")) readSizes(node["donk"], donks);
+        if (node.contains("allin") && node["allin"].is_boolean()) allin = node["allin"].get<bool>();
+    };
+
+    std::vector<float> base_flop_bets{50.0f};
+    std::vector<float> base_turn_bets{50.0f};
+    std::vector<float> base_river_bets{50.0f};
+    bool base_allin = true;
+    if (cfg.contains("bet_sizes") && cfg["bet_sizes"].is_object()) {
+        const json& bets = cfg["bet_sizes"];
+        if (bets.contains("flop")) readSizes(bets["flop"], base_flop_bets);
+        if (bets.contains("turn")) readSizes(bets["turn"], base_turn_bets);
+        if (bets.contains("river")) readSizes(bets["river"], base_river_bets);
+        if (bets.contains("allin") && bets["allin"].is_boolean()) {
+            base_allin = bets["allin"].get<bool>();
+        }
+    }
+
+    std::vector<float> oop_flop_bets = base_flop_bets;
+    std::vector<float> oop_turn_bets = base_turn_bets;
+    std::vector<float> oop_river_bets = base_river_bets;
+    std::vector<float> oop_flop_raises{60.0f};
+    std::vector<float> oop_turn_raises{60.0f};
+    std::vector<float> oop_river_raises{60.0f};
+    std::vector<float> oop_flop_donks;
+    std::vector<float> oop_turn_donks;
+    std::vector<float> oop_river_donks;
+    bool oop_flop_allin = base_allin;
+    bool oop_turn_allin = base_allin;
+    bool oop_river_allin = base_allin;
+
+    std::vector<float> ip_flop_bets = base_flop_bets;
+    std::vector<float> ip_turn_bets = base_turn_bets;
+    std::vector<float> ip_river_bets = base_river_bets;
+    std::vector<float> ip_flop_raises{60.0f};
+    std::vector<float> ip_turn_raises{60.0f};
+    std::vector<float> ip_river_raises{60.0f};
+    std::vector<float> ip_flop_donks;
+    std::vector<float> ip_turn_donks;
+    std::vector<float> ip_river_donks;
+    bool ip_flop_allin = base_allin;
+    bool ip_turn_allin = base_allin;
+    bool ip_river_allin = base_allin;
+
+    if (cfg.contains("oop") && cfg["oop"].is_object()) {
+        const json& oop = cfg["oop"];
+        readPlayerStreet(oop, "flop", oop_flop_bets, oop_flop_raises, oop_flop_donks, oop_flop_allin);
+        readPlayerStreet(oop, "turn", oop_turn_bets, oop_turn_raises, oop_turn_donks, oop_turn_allin);
+        readPlayerStreet(oop, "river", oop_river_bets, oop_river_raises, oop_river_donks, oop_river_allin);
+    }
+    if (cfg.contains("ip") && cfg["ip"].is_object()) {
+        const json& ip = cfg["ip"];
+        readPlayerStreet(ip, "flop", ip_flop_bets, ip_flop_raises, ip_flop_donks, ip_flop_allin);
+        readPlayerStreet(ip, "turn", ip_turn_bets, ip_turn_raises, ip_turn_donks, ip_turn_allin);
+        readPlayerStreet(ip, "river", ip_river_bets, ip_river_raises, ip_river_donks, ip_river_allin);
+    }
+
+    float raise_limit_value = 2.0f;
+    float allin_threshold = 0.67f;
+    if (cfg.contains("raise_limit") && cfg["raise_limit"].is_number()) {
+        raise_limit_value = cfg["raise_limit"].get<float>();
+    }
+    if (cfg.contains("allin_threshold") && cfg["allin_threshold"].is_number()) {
+        allin_threshold = cfg["allin_threshold"].get<float>();
+    }
+    int raise_limit = static_cast<int>(raise_limit_value);
+    if (raise_limit < 1) raise_limit = 1;
+
+    int current_round = 1;
+    if (board_cards.size() == 4) current_round = 2;
+    else if (board_cards.size() == 5) current_round = 3;
+
+    float oop_commit = pot / 2.0f;
+    float ip_commit = pot / 2.0f;
+    float stack = effective_stack + pot / 2.0f;
+
+    StreetSetting flop_ip(ip_flop_bets, ip_flop_raises, std::vector<float>{}, ip_flop_allin);
+    StreetSetting turn_ip(ip_turn_bets, ip_turn_raises, std::vector<float>{}, ip_turn_allin);
+    StreetSetting river_ip(ip_river_bets, ip_river_raises, std::vector<float>{}, ip_river_allin);
+    StreetSetting flop_oop(oop_flop_bets, oop_flop_raises, oop_flop_donks, oop_flop_allin);
+    StreetSetting turn_oop(oop_turn_bets, oop_turn_raises, oop_turn_donks, oop_turn_allin);
+    StreetSetting river_oop(oop_river_bets, oop_river_raises, oop_river_donks, oop_river_allin);
+    GameTreeBuildingSettings settings(flop_ip, turn_ip, river_ip, flop_oop, turn_oop, river_oop);
+
+    std::string suits = "c,d,h,s";
+    std::string ranks = "2,3,4,5,6,7,8,9,T,J,Q,K,A";
+    int compairer_lines = 2598961;
+    std::string base_dir = resource_dir.empty() ? "./resources" : resource_dir;
+    while (base_dir.size() > 1 && base_dir.back() == '/') base_dir.pop_back();
+    const std::string probe_rel = (toLower(mode) == "shortdeck" || toLower(mode) == "short_deck")
+        ? "/compairer/card5_dic_zipped_shortdeck.bin"
+        : "/compairer/card5_dic_zipped.bin";
+    if (::access((base_dir + probe_rel).c_str(), R_OK) != 0) {
+        const char* fallbacks[] = {"./src/resources", "../src/resources", "./resources"};
+        for (const char* cand : fallbacks) {
+            if (::access((std::string(cand) + probe_rel).c_str(), R_OK) == 0) {
+                base_dir = cand;
+                break;
+            }
+        }
+    }
+    std::string compairer_file = base_dir + "/compairer/card5_dic_sorted.txt";
+    std::string compairer_bin = base_dir + "/compairer/card5_dic_zipped.bin";
+    if (toLower(mode) == "shortdeck" || toLower(mode) == "short_deck") {
+        suits = "c,d,h,s";
+        ranks = "6,7,8,9,T,J,Q,K,A";
+        compairer_lines = 376992;
+        compairer_file = base_dir + "/compairer/card5_dic_sorted_shortdeck.txt";
+        compairer_bin = base_dir + "/compairer/card5_dic_zipped_shortdeck.bin";
+    }
+
+    std::unique_ptr<PokerSolver> fresh(
+        new PokerSolver(ranks, suits, compairer_file, compairer_lines, compairer_bin));
+    fresh->build_game_tree(oop_commit, ip_commit, current_round, raise_limit, 0.5f, 1.0f,
+                           stack, settings, allin_threshold);
+    // build_game_tree only constructs the tree and clears solver_; create the
+    // concrete solver instance (as handleTreeBuild/QSolverJob do) so
+    // load_solve_from_file() has a live solver to populate.
+    int iterations = max_iterations > 0 ? max_iterations : 1;
+    fresh->buildSolverOnly(range_ip, range_oop, board, "", iterations, 100,
+                           "discounted_cfr", -1, 0.05f, true, 0, 1,
+                           SolverEngine::CPU_PCFR);
+    return fresh;
+}
+
+}  // namespace
+
+void SolverHttpServer::handleSolveLogs(const HttpRequest& request, int client_fd) {
+    uint64_t since = 0;
+    int limit = 200;
+    auto params = parseQueryString(request.query);
+    for (const auto& param : params) {
+        if (param.first == "since" && !param.second.empty()) {
+            try { since = static_cast<uint64_t>(std::stoull(param.second)); } catch (...) {}
+        } else if (param.first == "limit" && !param.second.empty()) {
+            try { limit = std::stoi(param.second); } catch (...) {}
+        }
+    }
+    if (limit < 0) limit = 0;
+    if (limit > static_cast<int>(kLogRingCapacity)) limit = static_cast<int>(kLogRingCapacity);
+
+    json lines = json::array();
+    uint64_t next_seq = 1;
+    {
+        LogRing& ring = logRing();
+        std::lock_guard<std::mutex> guard(ring.mutex);
+        next_seq = ring.next_seq;
+        for (const auto& entry : ring.entries) {
+            if (entry.seq < since) continue;
+            if (static_cast<int>(lines.size()) >= limit) break;
+            json item;
+            item["seq"] = entry.seq;
+            item["level"] = entry.level;
+            item["text"] = entry.text;
+            lines.push_back(item);
+        }
+    }
+    json payload;
+    payload["lines"] = lines;
+    payload["next_seq"] = next_seq;
+    writeResponse(client_fd, 200, payload.dump());
+}
+
+void SolverHttpServer::handleSolveLogsClear(int client_fd) {
+    uint64_t next_seq = 1;
+    {
+        LogRing& ring = logRing();
+        std::lock_guard<std::mutex> guard(ring.mutex);
+        ring.entries.clear();
+        next_seq = ring.next_seq;
+    }
+    json payload;
+    payload["status"] = "ok";
+    payload["next_seq"] = next_seq;
+    writeResponse(client_fd, 200, payload.dump());
+}
+
+void SolverHttpServer::handleSolveExport(int client_fd) {
+    std::shared_ptr<Solver> solver;
+    std::string config_text;
+    double exploitability = 0.0;
+    bool is_node_locked = false;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (state_ != State::Solved || !solver_ || !solver_->get_solver()) {
+            writeJsonError(client_fd, 409, "no solved session to export");
+            return;
+        }
+        solver = solver_->get_solver();
+        config_text = tree_config_json_;
+        exploitability = static_cast<double>(solver->last_exploitability);
+        is_node_locked = !locked_strategies_.empty();
+    }
+
+    json metadata = json::object();
+    metadata["metadata"] = json::object();
+    std::string metadata_str = metadata.dump();
+
+    std::string temp_path = makeTempPath("export.txs");
+    bool ok = solver->save_solve_to_file(temp_path, config_text, metadata_str);
+    if (!ok) {
+        ::unlink(temp_path.c_str());
+        writeJsonError(client_fd, 500, "failed to write compressed solve file");
+        return;
+    }
+
+    std::string blob;
+    {
+        std::ifstream in(temp_path, std::ios::binary);
+        if (in) {
+            blob.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+    }
+    ::unlink(temp_path.c_str());
+    if (blob.empty()) {
+        writeJsonError(client_fd, 500, "failed to read compressed solve file");
+        return;
+    }
+
+    json payload;
+    payload["status"] = "ok";
+    payload["exploitability"] = exploitability;
+    payload["is_node_locked"] = is_node_locked;
+    payload["size_bytes"] = static_cast<int>(blob.size());
+    payload["config_text"] = config_text;
+    payload["blob_b64"] = base64Encode(blob);
+    writeResponse(client_fd, 200, payload.dump());
+}
+
+void SolverHttpServer::handleSolveImport(const HttpRequest& request, int client_fd) {
+    std::string parse_error;
+    json body = parseJsonObjectOrEmpty(request.body, parse_error);
+    if (!parse_error.empty()) {
+        writeJsonError(client_fd, 400, parse_error);
+        return;
+    }
+    std::string blob_b64 = jsonStringOr(body, "blob_b64", "");
+    std::string config_text = jsonStringOr(body, "config_text", "");
+    if (blob_b64.empty()) {
+        writeJsonError(client_fd, 400, "missing 'blob_b64'");
+        return;
+    }
+
+    std::string blob;
+    if (!base64Decode(blob_b64, blob)) {
+        writeJsonError(client_fd, 400, "invalid base64 in 'blob_b64'");
+        return;
+    }
+
+    std::string temp_path = makeTempPath("import.txs");
+    {
+        std::ofstream out(temp_path, std::ios::binary);
+        if (!out) {
+            writeJsonError(client_fd, 500, "failed to create temp file");
+            return;
+        }
+        out.write(blob.data(), static_cast<std::streamsize>(blob.size()));
+    }
+
+    std::string embedded_config;
+    std::string embedded_metadata;
+    if (!Solver::read_config_from_file(temp_path, embedded_config, embedded_metadata)) {
+        ::unlink(temp_path.c_str());
+        writeJsonError(client_fd, 400, "invalid .txs blob");
+        return;
+    }
+
+    std::string effective_config = config_text.empty() ? embedded_config : config_text;
+
+    json cfg;
+    try {
+        cfg = json::parse(effective_config);
+    } catch (const std::exception& exc) {
+        ::unlink(temp_path.c_str());
+        writeJsonError(client_fd, 400, std::string("invalid config_text JSON: ") + exc.what());
+        return;
+    }
+
+    std::string build_error;
+    std::unique_ptr<PokerSolver> fresh = buildSolverFromJsonConfig(cfg, last_max_iterations_, mode_, resource_dir_, build_error);
+    if (!fresh) {
+        ::unlink(temp_path.c_str());
+        writeJsonError(client_fd, 400, build_error);
+        return;
+    }
+
+    std::shared_ptr<Solver> loaded = fresh->get_solver();
+    if (!loaded || !loaded->load_solve_from_file(temp_path)) {
+        ::unlink(temp_path.c_str());
+        writeJsonError(client_fd, 500, "failed to load solve from file");
+        return;
+    }
+    ::unlink(temp_path.c_str());
+
+    std::string board = jsonStringOr(cfg, "board", "");
+    int round = 0;
+    double exploitability = static_cast<double>(loaded->last_exploitability);
+
+    json response;
+    {
+        std::lock_guard<std::mutex> guard(mutex_);
+        stopSolverThreadLocked();
+        solver_ = std::move(fresh);
+        has_tree_ = true;
+        tree_board_ = board;
+        tree_round_ = round;
+        tree_config_json_ = effective_config;
+        setStateLocked(State::Solved);
+    }
+
+    response["status"] = "ok";
+    response["board"] = board;
+    response["round"] = round;
+    response["exploitability"] = exploitability;
+    writeResponse(client_fd, 200, response.dump());
 }
