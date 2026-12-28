@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from cache import cache_get, cache_set, make_cache_key
+from cache import cache_get, cache_set, get_cache_hand_bucket, is_cache_enabled, make_cache_key
 from db import pt4_connection, solver_connection
 
 logger = logging.getLogger(__name__)
@@ -219,6 +219,25 @@ def _gto_metrics(hands: int, player: str | None) -> tuple[int, float]:
         return 0, 0.0
 
 
+def _pt4_hand_bucket(db: str | None) -> int | None:
+    """Return ``MAX(id_hand) // bucket`` (~0.1ms index-only scan) so the cache
+    automatically busts every N newly imported PT4 hands without thrashing on
+    every single hand."""
+    bucket_size = get_cache_hand_bucket()
+    if bucket_size <= 0 or not is_cache_enabled():
+        return None
+    try:
+        with pt4_connection(db) as conn:
+            cur = conn.cursor()
+            cur.execute("SELECT COALESCE(MAX(id_hand), 0) FROM tourney_hand_summary")
+            row = cur.fetchone()
+        max_id = int(row[0] or 0) if row else 0
+        return max_id // bucket_size
+    except Exception as exc:  # noqa: BLE001 - fail open
+        logger.debug("PT4 hand bucket lookup failed: %s", exc)
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -249,7 +268,8 @@ def get_stats_summary(
     }
     where, params = _build_where(filters)
 
-    cache_key = make_cache_key("summary", {"db": db, **filters})
+    hand_bucket = _pt4_hand_bucket(db)
+    cache_key = make_cache_key("summary", {"db": db, "hand_bucket": hand_bucket, **filters})
     if not refresh:
         cached = cache_get(cache_key)
         if cached is not None:
@@ -431,7 +451,10 @@ def get_stats_ranges(
     where, params = _build_where(filters)
     act_cond = _action_condition(action)
 
-    cache_key = make_cache_key("ranges", {"db": db, "action": action, **filters})
+    hand_bucket = _pt4_hand_bucket(db)
+    cache_key = make_cache_key(
+        "ranges", {"db": db, "action": action, "hand_bucket": hand_bucket, **filters}
+    )
     if not refresh:
         cached = cache_get(cache_key)
         if cached is not None:

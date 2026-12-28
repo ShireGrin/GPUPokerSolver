@@ -70,7 +70,8 @@ services:
       VALKEY_HOST: ${VALKEY_HOST:-valkey}
       VALKEY_PORT: ${VALKEY_PORT:-6379}
       VALKEY_DB: ${VALKEY_DB:-1}
-      STATS_CACHE_TTL: ${STATS_CACHE_TTL:-300}
+      STATS_CACHE_TTL: ${STATS_CACHE_TTL:-1800}
+      STATS_CACHE_HAND_BUCKET: ${STATS_CACHE_HAND_BUCKET:-25}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
