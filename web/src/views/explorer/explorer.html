@@ -27,15 +27,28 @@
 
   <div class="explorer-content" data-explorer-content hidden>
     <div class="explorer-layout">
-      <aside class="explorer-sidebar explorer-sidebar--tree" aria-label="Game tree">
+      <aside class="explorer-sidebar explorer-sidebar--tree" data-tree-sidebar aria-label="Game tree">
         <div class="explorer-tree-host" data-tree-host></div>
       </aside>
 
       <main class="explorer-center">
         <nav class="explorer-bar" aria-label="Action path and street controls">
           <div class="explorer-bar__path">
-            <ol class="explorer-breadcrumb" data-breadcrumb></ol>
-            <div class="explorer-street" data-street-bar role="group" aria-label="Street"></div>
+            <button type="button" class="explorer-tree-toggle" data-tree-toggle aria-pressed="true">Tree</button>
+            <ol class="explorer-breadcrumb" data-breadcrumb aria-label="Action path"></ol>
+            <div class="explorer-bar__meta">
+              <div class="explorer-street" data-street-bar role="group" aria-label="Street"></div>
+              <div class="explorer-runout" data-inline-runout>
+                <label class="explorer-runout__field">
+                  <span class="explorer-runout__label">Turn</span>
+                  <select class="explorer-runout__select explorer-runout__select--turn" data-inline-turn aria-label="Turn card"></select>
+                </label>
+                <label class="explorer-runout__field">
+                  <span class="explorer-runout__label">River</span>
+                  <select class="explorer-runout__select explorer-runout__select--river" data-inline-river aria-label="River card"></select>
+                </label>
+              </div>
+            </div>
           </div>
           <div class="explorer-aggregate" data-aggregate-actions></div>
         </nav>

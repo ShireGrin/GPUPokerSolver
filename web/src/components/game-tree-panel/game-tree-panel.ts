@@ -53,6 +53,7 @@ export interface GameTreePanelController {
   setActiveNode: (nodeId: string | null) => void;
   setPreselectedRunout: (turn: string | null, river: string | null) => void;
   getRunout: () => GameTreeRunoutDetail;
+  focusTree: () => void;
   destroy: () => void;
 }
 
@@ -107,6 +108,18 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
   let river: string | null = normalizeCardCode(options.river);
   let activeNodeId: string | null = options.activeNodeId ?? null;
   const collapsed = new Set<string>();
+
+  interface VisibleRow {
+    nodeId: string;
+    parentId: string | null;
+    depth: number;
+    hasChildren: boolean;
+    isCollapsed: boolean;
+    node: TreeStructureNode;
+  }
+
+  const visibleRows: VisibleRow[] = [];
+  let renderedTree = false;
 
   const allCards = getAllCards();
 
@@ -197,7 +210,12 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     return node.child ? [node.child] : [];
   };
 
-  const renderNode = (node: TreeStructureNode, depth: number, edgeLabel?: string): HTMLElement => {
+  const renderNode = (
+    node: TreeStructureNode,
+    depth: number,
+    edgeLabel?: string,
+    parentId: string | null = null,
+  ): HTMLElement => {
     const group = document.createElement('div');
     group.className = 'game-tree__group';
 
@@ -206,6 +224,14 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
       Boolean(node.actions && node.actions.length) || directChildren.length > 0;
     const isCollapsed = collapsed.has(node.node_id);
     const isChance = node.type === 'chance';
+    visibleRows.push({
+      nodeId: node.node_id,
+      parentId,
+      depth,
+      hasChildren,
+      isCollapsed,
+      node,
+    });
 
     const row = document.createElement('div');
     row.className = 'game-tree__row';
@@ -273,6 +299,9 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
       btn.append(cards);
     }
 
+    btn.dataset.treeRow = 'node';
+    btn.dataset.depth = String(depth);
+    btn.tabIndex = -1;
     btn.addEventListener('click', () => {
       const required = nodeRequiredCards(node, node.required_street_cards ?? 0);
       options.onSelectNode?.(node.node_id, required);
@@ -295,7 +324,7 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
         const actionKids = getActionChildren(action);
         const edge = actionLabel(action);
         if (actionKids.length === 1) {
-          childrenWrap.append(renderNode(actionKids[0], depth + 1, edge));
+          childrenWrap.append(renderNode(actionKids[0], depth + 1, edge, node.node_id));
           continue;
         }
         const childRow = document.createElement('div');
@@ -319,6 +348,7 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
           badge.textContent = 'ALL-IN';
           actionBtn.append(badge);
         }
+        actionBtn.tabIndex = -1;
         actionBtn.addEventListener('click', () => {
           if (!targetId) return;
           options.onSelectNode?.(targetId, 0);
@@ -333,12 +363,12 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
         childrenWrap.append(childRow);
 
         for (const child of actionKids) {
-          childrenWrap.append(renderNode(child, depth + 2));
+          childrenWrap.append(renderNode(child, depth + 2, undefined, node.node_id));
         }
       }
 
       for (const child of directChildren) {
-        childrenWrap.append(renderNode(child, depth + 1));
+        childrenWrap.append(renderNode(child, depth + 1, undefined, node.node_id));
       }
 
       group.append(childrenWrap);
@@ -349,6 +379,7 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
 
   const renderTree = (): void => {
     bodyEl.replaceChildren();
+    visibleRows.length = 0;
     const roots: TreeStructureNode[] = [];
     if (tree?.root) roots.push(tree.root);
     if (tree?.nodes && tree.nodes.length) roots.push(...tree.nodes);
@@ -363,6 +394,7 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
         bodyEl.append(renderNode(root, 0));
       }
     }
+    updateRovingTabIndex();
 
     if (metaEl) {
       if (tree) {
@@ -387,6 +419,139 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     }
     for (const child of directChildren) collectExpandableIds(child, ids, minDepth, depth + 1);
   };
+
+  const selectRowNode = (node: TreeStructureNode): void => {
+    const required = nodeRequiredCards(node, node.required_street_cards ?? 0);
+    activeNodeId = node.node_id;
+    options.onSelectNode?.(node.node_id, required);
+    element.dispatchEvent(
+      new CustomEvent<GameTreeSelectDetail>(GAME_TREE_SELECT_EVENT, {
+        detail: { nodeId: node.node_id, requiredStreetCardsCount: required },
+        bubbles: true,
+      }),
+    );
+  };
+
+  const focusRowNode = (nodeId: string | null): void => {
+    const buttons = Array.from(bodyEl.querySelectorAll<HTMLButtonElement>('[data-tree-row="node"]'));
+    let target: HTMLButtonElement | null = null;
+    if (nodeId) {
+      target = buttons.find((btn) => btn.dataset.nodeId === nodeId) ?? null;
+    }
+    if (!target) target = buttons.find((btn) => btn.classList.contains('is-active')) ?? buttons[0] ?? null;
+    for (const btn of buttons) {
+      btn.tabIndex = btn === target ? 0 : -1;
+    }
+    target?.focus({ preventScroll: false });
+  };
+
+  const updateRovingTabIndex = (): void => {
+    const buttons = Array.from(bodyEl.querySelectorAll<HTMLButtonElement>('[data-tree-row="node"]'));
+    if (!buttons.length) return;
+    let target: HTMLButtonElement | null = null;
+    if (activeNodeId) {
+      target = buttons.find((btn) => btn.dataset.nodeId === activeNodeId) ?? null;
+    }
+    if (!target) target = buttons[0];
+    for (const btn of buttons) {
+      btn.tabIndex = btn === target ? 0 : -1;
+    }
+  };
+
+  bodyEl.addEventListener('keydown', (event: KeyboardEvent) => {
+    if (!renderedTree || visibleRows.length === 0) return;
+    const key = event.key;
+    if (key !== 'ArrowDown' && key !== 'ArrowUp' && key !== 'ArrowRight' && key !== 'ArrowLeft' && key !== 'Home' && key !== 'End') {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+      return;
+    }
+    let index = activeNodeId ? visibleRows.findIndex((row) => row.nodeId === activeNodeId) : -1;
+    if (index < 0) {
+      const focusedId = target?.dataset?.nodeId;
+      if (focusedId) index = visibleRows.findIndex((row) => row.nodeId === focusedId);
+    }
+    if (index < 0) index = 0;
+
+    if (key === 'ArrowDown') {
+      event.preventDefault();
+      const nextIndex = Math.min(visibleRows.length - 1, index + 1);
+      const row = visibleRows[nextIndex];
+      if (row) {
+        selectRowNode(row.node);
+        focusRowNode(row.nodeId);
+      }
+      return;
+    }
+    if (key === 'ArrowUp') {
+      event.preventDefault();
+      const nextIndex = Math.max(0, index - 1);
+      const row = visibleRows[nextIndex];
+      if (row) {
+        selectRowNode(row.node);
+        focusRowNode(row.nodeId);
+      }
+      return;
+    }
+    if (key === 'Home') {
+      event.preventDefault();
+      const row = visibleRows[0];
+      if (row) {
+        selectRowNode(row.node);
+        focusRowNode(row.nodeId);
+      }
+      return;
+    }
+    if (key === 'End') {
+      event.preventDefault();
+      const row = visibleRows[visibleRows.length - 1];
+      if (row) {
+        selectRowNode(row.node);
+        focusRowNode(row.nodeId);
+      }
+      return;
+    }
+    if (key === 'ArrowRight') {
+      event.preventDefault();
+      const row = visibleRows[index];
+      if (!row) return;
+      if (row.hasChildren && row.isCollapsed) {
+        collapsed.delete(row.nodeId);
+        renderTree();
+        focusRowNode(row.nodeId);
+        return;
+      }
+      if (row.hasChildren) {
+        const childRow = visibleRows[index + 1];
+        if (childRow && childRow.depth > row.depth) {
+          selectRowNode(childRow.node);
+          focusRowNode(childRow.nodeId);
+        }
+      }
+      return;
+    }
+    if (key === 'ArrowLeft') {
+      event.preventDefault();
+      const row = visibleRows[index];
+      if (!row) return;
+      if (row.hasChildren && !row.isCollapsed) {
+        collapsed.add(row.nodeId);
+        renderTree();
+        focusRowNode(row.nodeId);
+        return;
+      }
+      if (row.parentId) {
+        const parentIndex = visibleRows.findIndex((candidate) => candidate.nodeId === row.parentId);
+        const parentRow = parentIndex >= 0 ? visibleRows[parentIndex] : null;
+        if (parentRow) {
+          selectRowNode(parentRow.node);
+          focusRowNode(parentRow.nodeId);
+        }
+      }
+    }
+  });
 
   expandBtn?.addEventListener('click', () => {
     collapsed.clear();
@@ -433,10 +598,16 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     setTree: (nextTree) => {
       tree = nextTree;
       collapsed.clear();
-      // Collapse deep branches (depth >= 2) initially so large Flop trees stay fast & scannable.
+      renderedTree = true;
+      // Collapsed by default: expand only depth 0 (Root) so depth-1 children are visible.
       if (tree?.root) {
         const deepIds: string[] = [];
-        collectExpandableIds(tree.root, deepIds, 2, 0);
+        collectExpandableIds(tree.root, deepIds, 1, 0);
+        for (const id of deepIds) collapsed.add(id);
+      }
+      for (const node of tree?.nodes ?? []) {
+        const deepIds: string[] = [];
+        collectExpandableIds(node, deepIds, 1, 0);
         for (const id of deepIds) collapsed.add(id);
       }
       renderTree();
@@ -457,6 +628,12 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
       renderRunout();
     },
     getRunout: () => ({ turn, river }),
+    focusTree: () => {
+      bodyEl.focus({ preventScroll: true });
+      const first = bodyEl.querySelector<HTMLButtonElement>('[data-tree-row="node"][tabindex="0"]')
+        ?? bodyEl.querySelector<HTMLButtonElement>('[data-tree-row="node"]');
+      first?.focus({ preventScroll: true });
+    },
     destroy: () => {
       element.remove();
     },

@@ -19,6 +19,7 @@ import {
 import { CompanionClient } from '../../api/companionClient';
 import { downloadNodeCsv } from '../../lib/csvExport';
 import {
+  SUIT_SYMBOLS,
   cardDisplaySymbolColored,
   getLiveCards,
   tryParseBoard,
@@ -284,6 +285,11 @@ export function createExplorerView(options: {
   const breadcrumbEl = element.querySelector<HTMLElement>('[data-breadcrumb]');
   const streetBar = element.querySelector<HTMLElement>('[data-street-bar]');
   const aggregateEl = element.querySelector<HTMLElement>('[data-aggregate-actions]');
+  const treeSidebar = element.querySelector<HTMLElement>('[data-tree-sidebar]');
+  const treeToggle = element.querySelector<HTMLButtonElement>('[data-tree-toggle]');
+  const inlineRunout = element.querySelector<HTMLElement>('[data-inline-runout]');
+  const inlineTurn = element.querySelector<HTMLSelectElement>('[data-inline-turn]');
+  const inlineRiver = element.querySelector<HTMLSelectElement>('[data-inline-river]');
   const chanceStrip = element.querySelector<HTMLElement>('[data-chance-strip]');
   const chanceHint = element.querySelector<HTMLElement>('[data-chance-hint]');
   const chanceGrid = element.querySelector<HTMLElement>('[data-chance-grid]');
@@ -322,6 +328,8 @@ export function createExplorerView(options: {
   let painterMode = false;
   let lockedHandClasses: ReadonlySet<string> = new Set<string>();
   let saveStatusTimer: number | null = null;
+  let treeCollapsed = false;
+  let inlineRunoutPopulated = false;
 
   const setError = (message: string | null): void => {
     if (!errorBanner) return;
@@ -387,6 +395,7 @@ export function createExplorerView(options: {
         turn: preselectedTurn || null,
         river: preselectedRiver || null,
         onRunoutChange: (turn, river) => {
+          syncInlineRunout(turn ?? null, river ?? null);
           void handleRunoutChange(turn ?? undefined, river ?? undefined);
         },
       });
@@ -553,24 +562,107 @@ export function createExplorerView(options: {
     const entries = breadcrumb.length > 0 ? breadcrumb : [{ nodeId: ROOT_NODE_ID, cards, label: 'Root' }];
     entries.forEach((entry, index) => {
       const li = document.createElement('li');
+      li.className = 'explorer-breadcrumb__item';
+      if (index > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'explorer-breadcrumb__sep';
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '▸';
+        li.append(sep);
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'explorer-crumb';
       btn.textContent = entry.label;
       if (index === entries.length - 1) {
+        btn.classList.add('is-current');
         btn.setAttribute('aria-current', 'page');
         btn.disabled = true;
       } else {
+        btn.title = `Go to ${entry.label}`;
         btn.addEventListener('click', () => {
           breadcrumb = breadcrumb.slice(0, index);
           cards = entry.cards;
-          void navigate(entry.nodeId, entry.cards, true);
+          void navigate(entry.nodeId, entry.cards, false);
         });
       }
       li.append(btn);
       breadcrumbEl.append(li);
     });
   };
+
+  const setTreeCollapsed = (collapsed: boolean): void => {
+    treeCollapsed = collapsed;
+    element.classList.toggle('is-tree-collapsed', collapsed);
+    if (treeSidebar) treeSidebar.hidden = collapsed;
+    if (treeToggle) {
+      treeToggle.setAttribute('aria-pressed', String(!collapsed));
+      treeToggle.textContent = collapsed ? 'Show Tree' : 'Tree';
+    }
+  };
+
+  treeToggle?.addEventListener('click', () => {
+    setTreeCollapsed(!treeCollapsed);
+  });
+
+  const renderInlineRunoutOptions = (): void => {
+    if (!inlineTurn || !inlineRiver) return;
+    const deadBase = new Set(parseCards(initialBoard).map((card) => card.code));
+    const turnValue = inlineTurn.value;
+    const riverValue = inlineRiver.value;
+    const fill = (select: HTMLSelectElement, placeholder: string, exclude: Set<string>): void => {
+      select.replaceChildren();
+      const none = document.createElement('option');
+      none.value = '';
+      none.textContent = placeholder;
+      select.append(none);
+      for (const rank of RANKS) {
+        for (const suit of SUITS) {
+          const code = `${rank}${suit}`;
+          if (exclude.has(code)) continue;
+          const card = tryParseCard(code);
+          const option = document.createElement('option');
+          option.value = code;
+          option.textContent = card ? `${card.rank}${SUIT_SYMBOLS[card.suit]} ${code}` : code;
+          select.append(option);
+        }
+      }
+    };
+    const deadTurn = new Set(deadBase);
+    if (riverValue) deadTurn.add(riverValue);
+    const deadRiver = new Set(deadBase);
+    if (turnValue) deadRiver.add(turnValue);
+    fill(inlineTurn, 'Any turn', deadTurn);
+    fill(inlineRiver, 'Any river', deadRiver);
+    inlineTurn.value = deadTurn.has(turnValue) ? '' : turnValue;
+    inlineRiver.value = deadRiver.has(riverValue) ? '' : riverValue;
+    inlineRunoutPopulated = true;
+  };
+
+  const syncInlineRunout = (turn: string | null, river: string | null): void => {
+    if (!inlineTurn || !inlineRiver) return;
+    if (!inlineRunoutPopulated) renderInlineRunoutOptions();
+    inlineTurn.value = turn ?? '';
+    inlineRiver.value = river ?? '';
+  };
+
+  inlineTurn?.addEventListener('change', () => {
+    const nextTurn = inlineTurn.value || null;
+    let nextRiver = inlineRiver?.value || null;
+    if (nextRiver && nextTurn && nextRiver === nextTurn) nextRiver = null;
+    treePanel?.setPreselectedRunout(nextTurn, nextRiver);
+    renderInlineRunoutOptions();
+    if (inlineTurn) inlineTurn.value = nextTurn ?? '';
+    if (inlineRiver) inlineRiver.value = nextRiver ?? '';
+    void handleRunoutChange(nextTurn ?? undefined, nextRiver ?? undefined);
+  });
+
+  inlineRiver?.addEventListener('change', () => {
+    const nextTurn = inlineTurn?.value || null;
+    const nextRiver = inlineRiver.value || null;
+    treePanel?.setPreselectedRunout(nextTurn, nextRiver);
+    void handleRunoutChange(nextTurn ?? undefined, nextRiver ?? undefined);
+  });
 
   const renderStreetBar = (node: SolveNodeResponse): void => {
     if (!streetBar) return;
@@ -760,6 +852,8 @@ export function createExplorerView(options: {
 
   const handleRunoutChange = async (turn?: string, river?: string): Promise<void> => {
     if (!hasTree) return;
+    preselectedTurn = normalizeBoardString(turn ?? '');
+    preselectedRiver = normalizeBoardString(river ?? '');
     const activeRound = currentNode?.round ?? rootRound;
     const nextCards = cardsForRound(activeRound, turn, river);
     cards = nextCards;
@@ -804,10 +898,18 @@ export function createExplorerView(options: {
       }
       rootRound = structure?.round ?? structure?.root?.round ?? health.round ?? (parseCards(initialBoard).length >= 5 ? 3 : parseCards(initialBoard).length === 4 ? 2 : 1);
       ensureTreePanel()?.setBoard(initialBoard);
+      if (inlineTurn && inlineRiver) {
+        const runout = treePanel?.getRunout();
+        syncInlineRunout(runout?.turn ?? (preselectedTurn || null), runout?.river ?? (preselectedRiver || null));
+      }
       if (emptyState) emptyState.hidden = hasTree;
       if (content) content.hidden = !hasTree;
       if (hasTree) {
         await navigate(ROOT_NODE_ID, cards, false);
+        const activeEl = document.activeElement as HTMLElement | null;
+        const isEditing =
+          activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+        if (!isEditing) treePanel?.focusTree();
       }
     } catch (error) {
       if (disposed) return;
@@ -888,6 +990,7 @@ export function createExplorerView(options: {
       preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
       preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
       ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
+      syncInlineRunout(preselectedTurn || null, preselectedRiver || null);
     }
   };
   const onTreeBuilt = (event: Event): void => {
@@ -899,6 +1002,7 @@ export function createExplorerView(options: {
       preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
       preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
       ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
+      syncInlineRunout(preselectedTurn || null, preselectedRiver || null);
     }
     cards = '';
     selectedHandClass = null;
@@ -929,6 +1033,9 @@ export function createExplorerView(options: {
   ensureTreePanel();
   ensureComboDetailPanel();
   ensureNodeLockPanel();
+  renderInlineRunoutOptions();
+  setTreeCollapsed(false);
+  if (inlineRunout) inlineRunout.hidden = false;
   void loadHealthAndTree();
 
   return element;
