@@ -1,0 +1,38 @@
+<section class="stats-mda" data-stats-mda>
+  <header class="stats-mda__header">
+    <div class="stats-mda__titles">
+      <h2 class="stats-mda__title">Stats &amp; MDA</h2>
+      <span class="stats-mda__subtitle">Profile clusters and Hero played ranges</span>
+    </div>
+
+    <div class="stats-mda__actions">
+      <label class="stats-mda__jump-toggle">
+        <input type="checkbox" data-jump-setup-toggle />
+        <span>Jump to Setup after send</span>
+      </label>
+      <button type="button" class="btn btn--ghost stats-mda__jump" data-jump-setup title="Open Setup &amp; Solve">
+        Open Setup
+      </button>
+    </div>
+  </header>
+
+  <div class="stats-mda__tabs" role="tablist" aria-label="Stats and MDA sections">
+    <button type="button" class="stats-mda__tab is-active" role="tab" aria-selected="true" data-stats-mda-tab="mda">
+      MDA Profile Explorer
+    </button>
+    <button type="button" class="stats-mda__tab" role="tab" aria-selected="false" data-stats-mda-tab="stats">
+      Hero Stats &amp; Ranges
+    </button>
+  </div>
+
+  <div class="stats-mda__panels">
+    <section class="stats-mda__panel" data-stats-mda-panel="mda">
+      <div class="stats-mda__mount" data-stats-mda-host></div>
+    </section>
+
+    <section class="stats-mda__panel" data-stats-mda-panel="stats" hidden>
+      <p class="stats-mda__status" data-hero-stats-status role="status" aria-live="polite" hidden></p>
+      <div class="stats-mda__mount" data-hero-stats-host></div>
+    </section>
+  </div>
+</section>

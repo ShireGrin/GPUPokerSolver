@@ -572,6 +572,29 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     renderStatus();
   };
 
+  (element as HTMLElement & {
+    setPlayerRange?: (side: Role, nextRangeText: string, opts?: { jump?: boolean }) => void;
+  }).setPlayerRange = (side, nextRangeText, opts) => {
+    const cleaned = nextRangeText.trim();
+    if (!cleaned) {
+      state.status = `No range to apply to ${side.toUpperCase()}.`;
+      state.error = null;
+      renderStatus();
+      return;
+    }
+    const weights = tryParseRangeText(cleaned) ?? {};
+    rangeText = { ...rangeText, [side]: cleaned };
+    rangeWeights = { ...rangeWeights, [side]: weights };
+    renderRanges();
+    const combos = countRangeCombos(weights);
+    state.error = null;
+    state.status = `Applied ${combos.toFixed(1)} combos to ${side.toUpperCase()} from Stats & MDA.`;
+    renderStatus();
+    if (opts?.jump) {
+      element.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
   element.addEventListener('click', onClick);
   element.addEventListener('input', onInput);
   element.addEventListener('change', onInput);

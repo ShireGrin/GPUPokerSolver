@@ -1,0 +1,125 @@
+/* Stats & MDA view: sub-tab bar hosting MDA Profile Explorer and Hero Stats & Ranges. */
+
+.stats-mda {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  min-height: 0;
+  color: var(--text, #e6edf3);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+
+.stats-mda__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  flex-wrap: wrap;
+  padding: 0 var(--space-4, 16px);
+}
+
+.stats-mda__titles {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2, 8px);
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.stats-mda__title {
+  margin: 0;
+  font-size: var(--text-xl, 20px);
+  font-weight: 600;
+  color: var(--text, #e6edf3);
+}
+
+.stats-mda__subtitle {
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-sm, 12px);
+}
+
+.stats-mda__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3, 12px);
+  flex-wrap: wrap;
+}
+
+.stats-mda__jump-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-sm, 12px);
+  cursor: pointer;
+}
+
+.stats-mda__jump {
+  padding: 4px 10px;
+  font-size: var(--text-xs, 11px);
+}
+
+.stats-mda__tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 var(--space-4, 16px);
+  border-bottom: 1px solid var(--border, #243040);
+}
+
+.stats-mda__tab {
+  appearance: none;
+  border: 1px solid transparent;
+  border-bottom: none;
+  background: transparent;
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-sm, 12px);
+  font-weight: 500;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm, 4px) var(--radius-sm, 4px) 0 0;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.stats-mda__tab:hover {
+  color: var(--text, #e6edf3);
+  background: var(--bg-elevated, #0f151d);
+}
+
+.stats-mda__tab.is-active {
+  color: var(--accent-strong, #fbbf24);
+  background: var(--panel, #121821);
+  border-color: var(--border, #243040);
+}
+
+.stats-mda__panels {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.stats-mda__panel {
+  min-width: 0;
+  min-height: 0;
+}
+
+.stats-mda__panel[hidden] {
+  display: none;
+}
+
+.stats-mda__mount {
+  min-width: 0;
+  min-height: 0;
+}
+
+.stats-mda__status {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-sm, 12px);
+}
+
+.stats-mda__status[hidden] {
+  display: none;
+}

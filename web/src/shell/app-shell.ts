@@ -1,7 +1,7 @@
 /**
  * Modular application shell for GPUPokerSolver Studio.
  *
- * Owns the sticky compact top bar (brand, 3 primary nav tabs, live solver
+ * Owns the sticky compact top bar (brand, 4 primary nav tabs, live solver
  * status + GPU VRAM strip with an editable server-URL popover) and full-width
  * active-view switching. View content is mounted by the bootstrap into the
  * provided panel hosts.
@@ -17,7 +17,7 @@ import {
 } from '../lib/useSolverTelemetry.ts';
 import type { SolverState } from '../api/solverClient.ts';
 
-export type ShellView = 'tourneys' | 'setup' | 'strategy';
+export type ShellView = 'tourneys' | 'setup' | 'strategy' | 'stats-mda';
 
 export interface AppShellOptions {
   store?: SolverTelemetryStore;
