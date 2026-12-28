@@ -165,8 +165,7 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     if (lower === 'call') return 'CALL';
     if (lower === 'allin' || action.is_allin) return 'ALL-IN';
     if (action.amount > 0) {
-      const pct = Math.round(action.amount * 100);
-      return `${raw.toUpperCase()} ${pct}%`;
+      return `${raw.toUpperCase()} ${formatPot(action.amount)}`;
     }
     return raw.toUpperCase();
   };

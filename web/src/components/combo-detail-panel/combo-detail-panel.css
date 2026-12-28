@@ -102,6 +102,15 @@
   background: var(--panel-2, #161e29);
 }
 
+.combo-detail__row.is-blocked {
+  opacity: 0.55;
+  border-style: dashed;
+}
+
+.combo-detail__row.is-blocked .combo-detail__bar {
+  display: none;
+}
+
 .combo-detail__row-head {
   display: flex;
   align-items: center;
