@@ -1,0 +1,144 @@
+<section class="hero-stats" data-hero-stats>
+  <header class="hero-stats__header">
+    <div class="hero-stats__titles">
+      <h2 class="hero-stats__title">Hero Stats &amp; Played Ranges</h2>
+      <span class="hero-stats__status" data-stats-status role="status" aria-live="polite">Loading stats…</span>
+    </div>
+    <button type="button" class="btn btn--ghost hero-stats__refresh" data-stats-refresh title="Reload config, summary and played ranges">Refresh</button>
+  </header>
+
+  <form class="hero-stats__filters" data-stats-filters aria-label="Hero stats filters">
+    <div class="hero-stats__filter-grid">
+      <label class="hero-stats__field hero-stats__field--wide">
+        <span class="hero-stats__label">Nickname</span>
+        <input type="text" class="input" data-filter-player placeholder="Hero1,Hero2" autocomplete="off" />
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">PT4 Database</span>
+        <select class="input" data-filter-db></select>
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Position</span>
+        <select class="input" data-filter-position>
+          <option value="">All</option>
+          <option value="EP">EP</option>
+          <option value="MP">MP</option>
+          <option value="CO">CO</option>
+          <option value="BTN">BTN</option>
+          <option value="SB">SB</option>
+          <option value="BB">BB</option>
+        </select>
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Stack BB min</span>
+        <input type="number" class="input" data-filter-min-stack min="0" step="1" placeholder="0" />
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Stack BB max</span>
+        <input type="number" class="input" data-filter-max-stack min="0" step="1" placeholder="∞" />
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Buy-in min</span>
+        <input type="number" class="input" data-filter-min-buyin min="0" step="1" placeholder="0" />
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Buy-in max</span>
+        <input type="number" class="input" data-filter-max-buyin min="0" step="1" placeholder="∞" />
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Date from</span>
+        <input type="date" class="input" data-filter-date-from />
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Date to</span>
+        <input type="date" class="input" data-filter-date-to />
+      </label>
+      <label class="hero-stats__field">
+        <span class="hero-stats__label">Action</span>
+        <select class="input" data-filter-action>
+          <option value="vpip">VPIP</option>
+          <option value="pfr">PFR</option>
+          <option value="rfi">RFI</option>
+          <option value="call">Call</option>
+          <option value="limp">Limp</option>
+          <option value="all">All</option>
+        </select>
+      </label>
+      <div class="hero-stats__filter-actions">
+        <button type="submit" class="btn btn--primary" data-filter-apply>Apply Filters</button>
+      </div>
+    </div>
+  </form>
+
+  <div class="hero-stats__loading" data-stats-loading hidden>
+    <span class="hero-stats__spinner" aria-hidden="true"></span>
+    <span>Loading hero stats…</span>
+  </div>
+
+  <p class="hero-stats__banner hero-stats__banner--error" data-stats-error role="alert" hidden></p>
+
+  <section class="hero-stats__kpis" data-stats-kpis aria-label="Hero KPI summary"></section>
+
+  <div class="hero-stats__breakdowns">
+    <section class="card hero-stats__table-card">
+      <h3 class="card__title">By Position</h3>
+      <div class="hero-stats__table-wrap">
+        <table class="hero-stats__table">
+          <thead>
+            <tr>
+              <th>Pos</th>
+              <th class="num">Hands</th>
+              <th class="num">VPIP</th>
+              <th class="num">PFR</th>
+              <th class="num">Net BB</th>
+              <th class="num">EV BB</th>
+            </tr>
+          </thead>
+          <tbody data-stats-by-position></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card hero-stats__table-card">
+      <h3 class="card__title">By Stack</h3>
+      <div class="hero-stats__table-wrap">
+        <table class="hero-stats__table">
+          <thead>
+            <tr>
+              <th>Stack</th>
+              <th class="num">Hands</th>
+              <th class="num">VPIP</th>
+              <th class="num">PFR</th>
+              <th class="num">Net BB</th>
+              <th class="num">EV BB</th>
+            </tr>
+          </thead>
+          <tbody data-stats-by-stack></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section class="card hero-stats__ranges-card">
+    <div class="hero-stats__ranges-head">
+      <h3 class="card__title">Played Ranges</h3>
+      <div class="hero-stats__mode-toggle" data-stats-mode-toggle role="group" aria-label="Played range display mode">
+        <button type="button" class="btn btn--ghost is-active" data-stats-mode="freq" aria-pressed="true">Played Freq</button>
+        <button type="button" class="btn btn--ghost" data-stats-mode="ev" aria-pressed="false">EV Heatmap</button>
+      </div>
+    </div>
+
+    <div class="hero-stats__matrix-host" data-stats-matrix-host></div>
+
+    <div class="hero-stats__inspector" data-stats-inspector role="status" aria-live="polite">
+      Hover a hand class to inspect played frequency and EV.
+    </div>
+
+    <div class="hero-stats__actions">
+      <button type="button" class="btn" data-stats-send-oop>Send to OOP Range</button>
+      <button type="button" class="btn" data-stats-send-ip>Send to IP Range</button>
+      <span class="hero-stats__range-text" data-stats-range-text></span>
+      <p class="hero-stats__save-message" data-stats-save-message role="status" aria-live="polite" hidden></p>
+    </div>
+  </section>
+</section>
