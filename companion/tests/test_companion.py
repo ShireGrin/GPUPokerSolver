@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import sys
 from contextlib import contextmanager
@@ -293,3 +295,181 @@ def test_tourney_leaks_endpoint(monkeypatch):
     body = resp.json()
     assert len(body["leaks"]) == 2
     assert body["total_ev_loss"] == pytest.approx(0.45)
+
+
+def _solver_exporter(monkeypatch, responses):
+    """Patch companion_app._solver_request with a queue of canned responses."""
+    calls = []
+    queue = list(responses)
+
+    def _fake(method, path, payload=None):
+        calls.append((method, path, payload))
+        if not queue:
+            raise RuntimeError("unexpected solver call")
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(companion_app, "_solver_request", _fake)
+    return calls
+
+
+def test_list_solves_endpoint(monkeypatch):
+    cols = [
+        ("id_solve",), ("id_hand",), ("config_text",), ("exploitability",),
+        ("is_node_locked",), ("parent_id_solve",), ("size_bytes",), ("solve_date",),
+    ]
+    rows = [
+        (101, 7, "set_board 2c 3c 4c\nset_pot 10\nset_effective_stack 20", 0.0123,
+         True, None, 2048, "2026-12-20T10:00:00"),
+        (102, 8, json.dumps({"board": ["As", "Ks", "Qs"], "pot": 6.5, "effective_stack": 50}),
+         0.0045, False, 101, 4096, "2026-12-21T11:00:00"),
+    ]
+    _make_conn(monkeypatch, [(cols, rows)])
+    client = TestClient(companion_app.app)
+    resp = client.get("/solves", params={"limit": 50})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["count"] == 2
+    first, second = body["solves"]
+    assert first["id_solve"] == 101
+    assert first["board"] == "2c,3c,4c"
+    assert first["pot"] == pytest.approx(10.0)
+    assert first["effective_stack"] == pytest.approx(20.0)
+    assert first["is_node_locked"] is True
+    assert first["parent_id_solve"] is None
+    assert first["size_bytes"] == 2048
+    assert first["created_at"] == "2026-12-20T10:00:00"
+    assert "chunk_data" not in first
+    assert second["board"] == "As,Ks,Qs"
+    assert second["pot"] == pytest.approx(6.5)
+    assert second["effective_stack"] == pytest.approx(50.0)
+    assert second["parent_id_solve"] == 101
+
+
+def test_save_solve_endpoint(monkeypatch):
+    blob = b"\x00" * (companion_app.SOLVE_CHUNK_SIZE + 5)
+    exported = {
+        "status": "ok",
+        "exploitability": 0.015,
+        "is_node_locked": False,
+        "size_bytes": len(blob),
+        "config_text": "set_board 2c 3c 4c\nset_pot 10",
+        "blob_b64": base64.b64encode(blob).decode("ascii"),
+    }
+    calls = _solver_exporter(monkeypatch, [exported])
+
+    executed = []
+
+    class RecordingCursor(FakeCursor):
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            return super().execute(sql, params)
+
+    cur = RecordingCursor([([("id_solve",)], [(777,)])])
+    conn = FakeConnection(cur)
+
+    @contextmanager
+    def _ctx(*args, **kwargs):
+        yield conn
+
+    monkeypatch.setattr(companion_app, "solver_connection", _ctx)
+    client = TestClient(companion_app.app)
+    resp = client.post("/solves/save", json={"id_hand": 7, "parent_id_solve": None})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body == {
+        "status": "ok",
+        "id_solve": 777,
+        "size_bytes": len(blob),
+        "exploitability": pytest.approx(0.015),
+    }
+    assert calls and calls[0][0] == "POST" and calls[0][1] == "/solve/export"
+    insert_solves = [e for e in executed if "INSERT INTO solves" in e[0]]
+    assert len(insert_solves) == 1
+    assert insert_solves[0][1][0] == 7
+    assert insert_solves[0][1][1] == exported["config_text"]
+    chunk_inserts = [e for e in executed if "INSERT INTO solve_chunks" in e[0]]
+    assert [e[1][1] for e in chunk_inserts] == [0, 1]
+    assert len(chunk_inserts[0][1][2]) == companion_app.SOLVE_CHUNK_SIZE
+    assert len(chunk_inserts[1][1][2]) == 5
+
+
+def test_load_solve_endpoint(monkeypatch):
+    blob = b"abc123"
+    meta_cols = [("config_text",), ("exploitability",)]
+    meta_rows = [("set_board 2c 3c 4c\nset_pot 10", 0.01)]
+    chunk_cols = [("chunk_data",)]
+    chunk_rows = [(blob[:2],), (blob[2:],)]
+    _make_conn(monkeypatch, [(meta_cols, meta_rows), (chunk_cols, chunk_rows)])
+    calls = _solver_exporter(
+        monkeypatch,
+        [{"status": "ok", "board": "2c,3c,4c", "round": "flop", "exploitability": 0.01}],
+    )
+    client = TestClient(companion_app.app)
+    resp = client.post("/solves/101/load")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["id_solve"] == 101
+    assert body["board"] == "2c,3c,4c"
+    assert body["round"] == "flop"
+    assert body["exploitability"] == pytest.approx(0.01)
+    assert len(calls) == 1
+    method, path, payload = calls[0]
+    assert method == "POST" and path == "/solve/import"
+    assert base64.b64decode(payload["blob_b64"]) == blob
+    assert payload["config_text"] == "set_board 2c 3c 4c\nset_pot 10"
+
+
+def test_load_solve_missing_returns_404(monkeypatch):
+    _make_conn(monkeypatch, [([("config_text",), ("exploitability",)], [])])
+    _solver_exporter(monkeypatch, [])
+    client = TestClient(companion_app.app)
+    resp = client.post("/solves/999/load")
+    assert resp.status_code == 404
+
+
+def test_delete_solve_endpoint(monkeypatch):
+    executed = []
+
+    class DeleteCursor(FakeCursor):
+        rowcount = 1
+
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            return super().execute(sql, params)
+
+    cur = DeleteCursor([])
+    conn = FakeConnection(cur)
+
+    @contextmanager
+    def _ctx(*args, **kwargs):
+        yield conn
+
+    monkeypatch.setattr(companion_app, "solver_connection", _ctx)
+    client = TestClient(companion_app.app)
+    resp = client.delete("/solves/101")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "id_solve": 101}
+    sqls = [e[0] for e in executed]
+    assert any("DELETE FROM solve_chunks" in s for s in sqls)
+    assert any("DELETE FROM solves" in s for s in sqls)
+
+
+def test_delete_solve_missing_returns_404(monkeypatch):
+    class MissingCursor(FakeCursor):
+        rowcount = 0
+
+    cur = MissingCursor([])
+    conn = FakeConnection(cur)
+
+    @contextmanager
+    def _ctx(*args, **kwargs):
+        yield conn
+
+    monkeypatch.setattr(companion_app, "solver_connection", _ctx)
+    client = TestClient(companion_app.app)
+    resp = client.delete("/solves/404")
+    assert resp.status_code == 404

@@ -1,9 +1,12 @@
 """FastAPI Companion API for PT4 + texassolver_db tourney review."""
-# ruff: noqa: I001
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import urllib.error
+import urllib.request
 from decimal import Decimal
 from typing import Any
 
@@ -375,3 +378,243 @@ def tourney_leaks(id_tourney: int) -> dict[str, Any]:
     cleaned = [_serialise_row(r) for r in leaks]
     total = sum(_float_or(r.get("ev_loss"), 0.0) for r in leaks)
     return {"id_tourney": id_tourney, "leaks": cleaned, "total_ev_loss": total}
+
+
+# ---------------------------------------------------------------------------
+# Saved Solves (Qt-compatible solves + solve_chunks PostgreSQL tables)
+# ---------------------------------------------------------------------------
+
+# Matches src/tools/dbmanager.cpp: 10 MB chunks stored in solve_chunks.chunk_data.
+SOLVE_CHUNK_SIZE = 10 * 1024 * 1024
+
+
+def _solver_request(method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Call the local C++ solver HTTP API, raising RuntimeError on failure."""
+    url = solver_url() + path
+    data = None
+    headers = {"Accept": "application/json"}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace") if exc.fp else str(exc)
+        raise RuntimeError(f"solver {method} {path} failed: HTTP {exc.code}: {detail}") from exc
+    except Exception as exc:
+        raise RuntimeError(f"solver {method} {path} failed: {exc}") from exc
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise RuntimeError(f"solver {method} {path} returned invalid JSON") from exc
+
+
+def _solve_board_from_config(config_text: Any) -> str:
+    """Extract the board from either Qt CLI-style or Web JSON config text."""
+    if not config_text:
+        return ""
+    text = str(config_text)
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            cfg = json.loads(stripped)
+        except ValueError:
+            cfg = None
+        if isinstance(cfg, dict):
+            board = cfg.get("board")
+            if isinstance(board, (list, tuple)):
+                return ",".join(str(c) for c in board)
+            if board:
+                return str(board)
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("set_board"):
+            rest = line[len("set_board"):].strip().strip("[]")
+            parts = rest.replace(",", " ").split()
+            if parts:
+                return ",".join(parts)
+    return ""
+
+
+def _solve_pot_stack_from_config(config_text: Any) -> tuple[float | None, float | None]:
+    if not config_text:
+        return None, None
+    text = str(config_text)
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            cfg = json.loads(stripped)
+        except ValueError:
+            cfg = None
+        if isinstance(cfg, dict):
+            return (
+                _float_or(cfg.get("pot"), 0.0) if cfg.get("pot") is not None else None,
+                _float_or(cfg.get("effective_stack"), 0.0)
+                if cfg.get("effective_stack") is not None
+                else None,
+            )
+    pot = None
+    stack = None
+    for line in text.splitlines():
+        line = line.strip()
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "set_pot":
+            pot = _float_or(parts[1], 0.0)
+        elif len(parts) >= 2 and parts[0] == "set_effective_stack":
+            stack = _float_or(parts[1], 0.0)
+    return pot, stack
+
+
+@app.get("/solves")
+def list_solves(limit: int = Query(default=50, ge=1, le=500)) -> dict[str, Any]:
+    try:
+        with solver_connection() as sconn, sconn.cursor() as cur:
+            cur.execute(
+                "SELECT id_solve, id_hand, config_text, exploitability, is_node_locked, "
+                "parent_id_solve, size_bytes, solve_date FROM solves "
+                "ORDER BY solve_date DESC NULLS LAST, id_solve DESC LIMIT %s",
+                (limit,),
+            )
+            columns = [col[0] for col in (cur.description or [])]
+            rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+    except Exception as exc:  # noqa: BLE001 - graceful degradation
+        return {"solves": [], "count": 0, "error": str(exc)}
+
+    solves: list[dict[str, Any]] = []
+    for row in rows:
+        pot, stack = _solve_pot_stack_from_config(row.get("config_text"))
+        solves.append(
+            {
+                "id_solve": row.get("id_solve"),
+                "id_hand": row.get("id_hand"),
+                "board": _solve_board_from_config(row.get("config_text")),
+                "pot": pot,
+                "effective_stack": stack,
+                "exploitability": _float_or(row.get("exploitability"), 0.0),
+                "is_node_locked": bool(row.get("is_node_locked")),
+                "parent_id_solve": row.get("parent_id_solve"),
+                "size_bytes": int(row.get("size_bytes") or 0),
+                "created_at": _serialise(row.get("solve_date")),
+            }
+        )
+    return {"solves": solves, "count": len(solves)}
+
+
+@app.post("/solves/save")
+def save_solve(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    body = payload or {}
+    id_hand = body.get("id_hand")
+    parent_id_solve = body.get("parent_id_solve")
+
+    try:
+        exported = _solver_request("POST", "/solve/export", {})
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    blob_b64 = exported.get("blob_b64")
+    if not blob_b64:
+        raise HTTPException(status_code=502, detail="solver export returned no blob")
+    try:
+        blob = base64.b64decode(blob_b64)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="solver export returned invalid blob") from exc
+
+    config_text = exported.get("config_text") or ""
+    exploitability = _float_or(exported.get("exploitability"), 0.0)
+    is_node_locked = bool(exported.get("is_node_locked"))
+    size_bytes = int(exported.get("size_bytes") or len(blob))
+    parent = parent_id_solve if isinstance(parent_id_solve, int) and parent_id_solve >= 0 else None
+
+    try:
+        with solver_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO solves (id_hand, config_text, exploitability, is_node_locked, "
+                    "parent_id_solve, size_bytes) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id_solve",
+                    (id_hand, config_text, exploitability, is_node_locked, parent, size_bytes),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise RuntimeError("insert into solves returned no id_solve")
+                id_solve = int(row[0])
+                for idx, start in enumerate(range(0, len(blob), SOLVE_CHUNK_SIZE)):
+                    chunk = blob[start:start + SOLVE_CHUNK_SIZE]
+                    cur.execute(
+                        "INSERT INTO solve_chunks (id_solve, chunk_idx, chunk_data) "
+                        "VALUES (%s, %s, %s)",
+                        (id_solve, idx, chunk),
+                    )
+            if hasattr(conn, "commit"):
+                conn.commit()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to save solve: {exc}") from exc
+
+    return {
+        "status": "ok",
+        "id_solve": id_solve,
+        "size_bytes": size_bytes,
+        "exploitability": exploitability,
+    }
+
+
+@app.post("/solves/{id_solve}/load")
+def load_solve(id_solve: int) -> dict[str, Any]:
+    try:
+        with solver_connection() as sconn, sconn.cursor() as cur:
+            cur.execute(
+                "SELECT config_text, exploitability FROM solves WHERE id_solve = %s",
+                (id_solve,),
+            )
+            meta = cur.fetchone()
+            if not meta:
+                raise HTTPException(status_code=404, detail="solve not found")
+            config_text, exploitability = meta[0], _float_or(meta[1], 0.0)
+            cur.execute(
+                "SELECT chunk_data FROM solve_chunks WHERE id_solve = %s ORDER BY chunk_idx ASC",
+                (id_solve,),
+            )
+            chunks = cur.fetchall()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to load solve: {exc}") from exc
+
+    blob = b"".join(bytes(c[0]) for c in chunks if c and c[0] is not None)
+    if not blob:
+        raise HTTPException(status_code=404, detail="solve has no binary chunks")
+
+    try:
+        imported = _solver_request(
+            "POST",
+            "/solve/import",
+            {"blob_b64": base64.b64encode(blob).decode("ascii"), "config_text": config_text or ""},
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {
+        "status": "ok",
+        "id_solve": id_solve,
+        "board": imported.get("board"),
+        "round": imported.get("round"),
+        "exploitability": _float_or(imported.get("exploitability"), exploitability),
+    }
+
+
+@app.delete("/solves/{id_solve}")
+def delete_solve(id_solve: int) -> dict[str, Any]:
+    try:
+        with solver_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("DELETE FROM solve_chunks WHERE id_solve = %s", (id_solve,))
+                cur.execute("DELETE FROM solves WHERE id_solve = %s", (id_solve,))
+                deleted = getattr(cur, "rowcount", None)
+            if hasattr(conn, "commit"):
+                conn.commit()
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to delete solve: {exc}") from exc
+    if deleted == 0:
+        raise HTTPException(status_code=404, detail="solve not found")
+    return {"status": "ok", "id_solve": id_solve}
