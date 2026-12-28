@@ -44,20 +44,52 @@ def normalize_hole_cards(raw: str | None) -> str | None:
     """Normalize a PT4 ``hole_cards`` string to a 169-class code (AA, AKs, AKo)."""
     if not raw:
         return None
-    text = "".join(ch for ch in raw.upper() if ch in _RANK_ORDER)
-    if len(text) < 2:
+    compact = raw.strip()
+    upper = compact.upper()
+    ranks = "".join(ch for ch in upper if ch in _RANK_ORDER)
+    if len(ranks) < 2:
         return None
-    a, b = text[0], text[1]
+    a, b = ranks[0], ranks[1]
     if a == b:
         return a + b
-    # Pair-suit suffix: PT4 stores hole_cards as e.g. 'AhKd'. Preserve suit info
-    # when it is available in the raw string (4 chars: rank+suit+rank+suit).
-    suited = False
-    compact = raw.strip().upper()
-    if len(compact) == 4:
-        suited = compact[1] == compact[3]
     hi, lo = (a, b) if _RANK_ORDER.index(a) >= _RANK_ORDER.index(b) else (b, a)
+    # 3-char lookup_hole_cards format: e.g. 'AKs', 'AKo'
+    if len(compact) == 3 and compact[2].lower() in ("s", "o"):
+        return hi + lo + compact[2].lower()
+    # 4-char concrete combo format: e.g. 'AhKd', 'KhAh'
+    suited = len(compact) == 4 and compact[1].lower() == compact[3].lower()
     return hi + lo + ("s" if suited else "o")
+
+
+_POS_CASE = (
+    "CASE "
+    "WHEN pos.flg_sb THEN 'SB' "
+    "WHEN pos.flg_bb THEN 'BB' "
+    "WHEN pos.flg_btn THEN 'BTN' "
+    "WHEN pos.flg_co THEN 'CO' "
+    "WHEN pos.flg_mp THEN 'MP' "
+    "WHEN pos.flg_ep THEN 'EP' "
+    "ELSE 'OTHER' END"
+)
+
+
+_STACK_BB_EXPR = "COALESCE(thps.amt_p_effective_stack, 0) / NULLIF(bl.amt_bb, 0)"
+
+
+_STACK_BUCKET_CASE = (
+    f"CASE "
+    f"WHEN {_STACK_BB_EXPR} < 8 THEN '0-8bb' "
+    f"WHEN {_STACK_BB_EXPR} < 20 THEN '8-20bb' "
+    f"WHEN {_STACK_BB_EXPR} < 35 THEN '20-35bb' "
+    f"WHEN {_STACK_BB_EXPR} < 60 THEN '35-60bb' "
+    f"ELSE '60+bb' END"
+)
+
+
+def _split_players(player: str | None) -> list[str]:
+    if not player:
+        return []
+    return [p.strip().lower() for p in player.split(",") if p.strip()]
 
 
 # ---------------------------------------------------------------------------
@@ -68,27 +100,27 @@ def _build_where(filters: dict[str, Any]) -> tuple[str, list[Any]]:
     clauses: list[str] = []
     params: list[Any] = []
 
-    player = filters.get("player")
-    if player:
-        clauses.append("lower(p.screen_name) = lower(%s)")
-        params.append(player)
+    players = _split_players(filters.get("player"))
+    if players:
+        clauses.append("lower(p.player_name) = ANY(%s)")
+        params.append(players)
 
     position = filters.get("position")
     if position:
         pos = position.upper()
         if pos not in POSITIONS:
             raise StatsError(f"Unknown position: {position}")
-        clauses.append("pos.label = %s")
+        clauses.append(f"({_POS_CASE}) = %s")
         params.append(pos)
 
     min_stack = filters.get("min_stack_bb")
     if min_stack is not None:
-        clauses.append("COALESCE(thps.amt_p_effective_stack, 0) / NULLIF(bl.amt_bb, 0) >= %s")
+        clauses.append(f"{_STACK_BB_EXPR} >= %s")
         params.append(float(min_stack))
 
     max_stack = filters.get("max_stack_bb")
     if max_stack is not None:
-        clauses.append("COALESCE(thps.amt_p_effective_stack, 0) / NULLIF(bl.amt_bb, 0) <= %s")
+        clauses.append(f"{_STACK_BB_EXPR} <= %s")
         params.append(float(max_stack))
 
     min_buyin = filters.get("min_buyin")
@@ -103,12 +135,12 @@ def _build_where(filters: dict[str, Any]) -> tuple[str, list[Any]]:
 
     date_from = filters.get("date_from")
     if date_from:
-        clauses.append("ths.date_start >= %s")
+        clauses.append("ths.date_played >= %s")
         params.append(date_from)
 
     date_to = filters.get("date_to")
     if date_to:
-        clauses.append("ths.date_start <= %s")
+        clauses.append("ths.date_played <= %s")
         params.append(date_to)
 
     tourney_id = filters.get("tourney_id")
@@ -128,16 +160,11 @@ JOIN tourney_blinds bl ON bl.id_blinds = thps.id_blinds
 LEFT JOIN tourney_summary ts ON ts.id_tourney = ths.id_tourney
 JOIN lookup_positions pos
   ON pos.position = thps.position
- AND pos.cnt_players = thps.cnt_players
+ AND pos.cnt_players = COALESCE(thps.cnt_players_lookup_position, thps.cnt_players)
 """
 
 
-_POSITION_ORDER = """
-CASE pos.label
-    WHEN 'EP' THEN 1 WHEN 'MP' THEN 2 WHEN 'CO' THEN 3
-    WHEN 'BTN' THEN 4 WHEN 'SB' THEN 5 WHEN 'BB' THEN 6 ELSE 9
-END
-"""
+_POSITION_ORDER = "pos_label"
 
 
 _BB_COL = "NULLIF(bl.amt_bb, 0)"
@@ -159,14 +186,18 @@ SELECT
 # ---------------------------------------------------------------------------
 def _gto_metrics(hands: int, player: str | None) -> tuple[int, float]:
     """Return (gto_decisions, total_ev_loss) or (0, 0.0) if solver DB unavailable."""
+    _ = hands
+    players = _split_players(player)
     try:
         with solver_connection() as conn:
             cur = conn.cursor()
-            if player:
+            if players:
                 cur.execute(
-                    "SELECT COUNT(*), COALESCE(SUM(ev_loss), 0) "
-                    "FROM player_gto_decisions WHERE lower(player) = lower(%s)",
-                    (player,),
+                    "SELECT COUNT(*), COALESCE(SUM(d.ev_loss), 0) "
+                    "FROM player_gto_decisions d "
+                    "JOIN players pl ON pl.id_player = d.id_player "
+                    "WHERE lower(pl.player_name) = ANY(%s)",
+                    (players,),
                 )
             else:
                 cur.execute(
@@ -229,27 +260,27 @@ def get_stats_summary(
 
             # By position
             cur.execute(
-                f"SELECT pos.label, COUNT(*), "
+                f"SELECT ({_POS_CASE}) AS pos_label, COUNT(*), "
                 f"SUM(CASE WHEN thps.flg_vpip THEN 1 ELSE 0 END), "
                 f"SUM(CASE WHEN thps.flg_p_first_raise THEN 1 ELSE 0 END), "
                 f"SUM(COALESCE(thps.amt_won, 0) / {_BB_COL}), "
                 f"SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) "
                 + _BASE_FROM
-                + f"WHERE {where} GROUP BY pos.label ORDER BY {_POSITION_ORDER}",
+                + f"WHERE {where} GROUP BY pos_label ORDER BY {_POSITION_ORDER}",
                 params,
             )
             pos_rows = {r[0]: r for r in cur.fetchall()}
 
-            # By stack bucket
+            # By stack bucket (grouped in SQL so large PT4 DBs return at most 5 rows)
             cur.execute(
-                f"SELECT COALESCE(thps.amt_p_effective_stack, 0) / {_BB_COL} AS stack_bb, "
+                f"SELECT ({_STACK_BUCKET_CASE}) AS stack_bucket, "
                 f"COUNT(*), "
                 f"SUM(CASE WHEN thps.flg_vpip THEN 1 ELSE 0 END), "
                 f"SUM(CASE WHEN thps.flg_p_first_raise THEN 1 ELSE 0 END), "
                 f"SUM(COALESCE(thps.amt_won, 0) / {_BB_COL}), "
                 f"SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) "
                 + _BASE_FROM
-                + f"WHERE {where} GROUP BY stack_bb",
+                + f"WHERE {where} GROUP BY stack_bucket",
                 params,
             )
             stack_rows = cur.fetchall()
@@ -295,26 +326,30 @@ def get_stats_summary(
         )
 
     by_stack: list[dict[str, Any]] = []
-    for label, low, high in STACK_BUCKETS:
-        cnt = 0
-        vpip_h = 0
-        pfr_h = 0
-        n_bb = 0.0
-        e_bb = 0.0
-        for sr in stack_rows:
-            sval = sr[0]
-            if sval is None:
-                continue
-            sval = float(sval)
-            if low is not None and sval < low:
-                continue
-            if high is not None and sval >= high:
-                continue
-            cnt += int(sr[1] or 0)
-            vpip_h += int(sr[2] or 0)
-            pfr_h += int(sr[3] or 0)
-            n_bb += float(sr[4] or 0.0)
-            e_bb += float(sr[5] or 0.0)
+    bucket_map: dict[str, tuple[int, int, int, float, float]] = {}
+    for sr in stack_rows:
+        skey = sr[0]
+        if skey is None:
+            continue
+        if isinstance(skey, str) and skey in {b[0] for b in STACK_BUCKETS}:
+            bname = skey
+        else:
+            sval = float(skey)
+            bname = STACK_BUCKETS[-1][0]
+            for label, low, high in STACK_BUCKETS:
+                if (low is None or sval >= low) and (high is None or sval < high):
+                    bname = label
+                    break
+        prev = bucket_map.get(bname, (0, 0, 0, 0.0, 0.0))
+        bucket_map[bname] = (
+            prev[0] + int(sr[1] or 0),
+            prev[1] + int(sr[2] or 0),
+            prev[2] + int(sr[3] or 0),
+            prev[3] + float(sr[4] or 0.0),
+            prev[4] + float(sr[5] or 0.0),
+        )
+    for label, _low, _high in STACK_BUCKETS:
+        cnt, vpip_h, pfr_h, n_bb, e_bb = bucket_map.get(label, (0, 0, 0, 0.0, 0.0))
         by_stack.append(
             {
                 "bucket": label,
@@ -382,14 +417,16 @@ def get_stats_ranges(
         with pt4_connection(db) as conn:
             cur = conn.cursor()
             cur.execute(
-                f"SELECT thps.hole_cards, "
+                f"SELECT hc.hole_cards, "
                 f"COUNT(*), "
                 f"SUM(CASE WHEN {act_cond} THEN 1 ELSE 0 END), "
                 f"SUM(COALESCE(thps.amt_won, 0) / {_BB_COL}), "
                 f"SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) "
                 + _BASE_FROM
-                + f"WHERE {where} AND thps.hole_cards IS NOT NULL "
-                f"GROUP BY thps.hole_cards",
+                + "JOIN lookup_hole_cards hc "
+                + "ON hc.id_holecard = thps.id_holecard AND hc.id_gametype = thps.id_gametype "
+                + f"WHERE {where} AND hc.hole_cards IS NOT NULL "
+                f"GROUP BY hc.hole_cards",
                 params,
             )
             rows = cur.fetchall()

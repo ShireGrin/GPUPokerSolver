@@ -723,7 +723,9 @@ def stats_summary(
             tourney_id=tourney_id,
         )
     except StatsError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        detail = str(exc)
+        status = 400 if detail.startswith("Unknown ") else 503
+        raise HTTPException(status_code=status, detail=detail) from exc
     except Exception as exc:
         raise HTTPException(
             status_code=503, detail=f"failed to load stats summary: {exc}"

@@ -649,6 +649,11 @@ def test_normalize_hole_cards_169_classes():
     assert companion_stats.normalize_hole_cards("KhAh") == "AKs"
     assert companion_stats.normalize_hole_cards("2d7c") == "72o"
     assert companion_stats.normalize_hole_cards("7s2s") == "72s"
+    # Real PT4 lookup_hole_cards 3-char codes
+    assert companion_stats.normalize_hole_cards("AA") == "AA"
+    assert companion_stats.normalize_hole_cards("AKs") == "AKs"
+    assert companion_stats.normalize_hole_cards("AKo") == "AKo"
+    assert companion_stats.normalize_hole_cards("72s") == "72s"
     assert companion_stats.normalize_hole_cards(None) is None
     assert companion_stats.normalize_hole_cards("") is None
 
@@ -661,8 +666,8 @@ def test_stats_summary_endpoint(monkeypatch):
             [(120, 36, 24, 6, 15.5, 8.25)],
             # by position rows: label, count, vpip, pfr, net, ev
             [("BTN", 60, 30, 24, 10.0, 6.0), ("BB", 60, 6, 0, 5.5, 2.25)],
-            # by stack bucket rows: stack_bb, count, vpip, pfr, net, ev
-            [(10.0, 50, 20, 12, 7.0, 4.0), (25.0, 70, 16, 12, 8.5, 4.25)],
+            # by stack bucket rows: stack_bucket, count, vpip, pfr, net, ev
+            [("8-20bb", 50, 20, 12, 7.0, 4.0), ("20-35bb", 70, 16, 12, 8.5, 4.25)],
         ],
         solver_responses=[[(3, 0.42)]],
     )
@@ -776,8 +781,9 @@ def test_stats_ranges_endpoint(monkeypatch):
     # filters must be parameterized, not interpolated into the SQL
     sql, params = executed[0]
     assert "Hero" not in sql
-    assert "BTN" not in sql
-    assert params == ["Hero", "BTN"]
+    assert "lookup_hole_cards" in sql
+    assert "p.player_name" in sql
+    assert params == [["hero"], "BTN"]
 
 
 def test_stats_ranges_default_action_and_invalid_action(monkeypatch):
