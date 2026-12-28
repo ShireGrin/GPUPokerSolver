@@ -4,10 +4,16 @@
       <h1>Tourneys</h1>
       <p>Review PT4 low-stakes SnG/MTT hands with Smart Participation, villain clusters, and GTO EV loss.</p>
     </div>
-    <div class="tourneys-header__pills" data-connection-pills aria-live="polite">
-      <span class="conn-pill" data-conn="api"><span class="conn-pill__dot"></span><span data-conn-label>Companion API: checking</span></span>
-      <span class="conn-pill" data-conn="pt4"><span class="conn-pill__dot"></span><span data-conn-label>PT4 DB: checking</span></span>
-      <span class="conn-pill" data-conn="solver"><span class="conn-pill__dot"></span><span data-conn-label>Solver DB: checking</span></span>
+    <div class="tourneys-header__side">
+      <button type="button" class="btn btn--secondary tourneys-auto-ev-btn" data-open-auto-ev>
+        <span class="tourneys-auto-ev-btn__icon" aria-hidden="true">⚡</span>
+        Auto-EV Batch
+      </button>
+      <div class="tourneys-header__pills" data-connection-pills aria-live="polite">
+        <span class="conn-pill" data-conn="api"><span class="conn-pill__dot"></span><span data-conn-label>Companion API: checking</span></span>
+        <span class="conn-pill" data-conn="pt4"><span class="conn-pill__dot"></span><span data-conn-label>PT4 DB: checking</span></span>
+        <span class="conn-pill" data-conn="solver"><span class="conn-pill__dot"></span><span data-conn-label>Solver DB: checking</span></span>
+      </div>
     </div>
   </header>
 
@@ -72,6 +78,18 @@
       </div>
     </section>
   </div>
+
+  <div class="auto-ev-backdrop" data-auto-ev-backdrop hidden></div>
+  <aside class="auto-ev-drawer" data-auto-ev-drawer role="dialog" aria-modal="true" aria-label="Auto-EV Batch" hidden>
+    <div class="auto-ev-drawer__header">
+      <div>
+        <h3 class="auto-ev-drawer__title">Auto-EV Batch</h3>
+        <div class="auto-ev-drawer__subtitle" data-auto-ev-subtitle>Evaluate hands against the live solver</div>
+      </div>
+      <button type="button" class="auto-ev-drawer__close" data-close-auto-ev aria-label="Close Auto-EV Batch">×</button>
+    </div>
+    <div class="auto-ev-drawer__body" data-auto-ev-mount></div>
+  </aside>
 
   <div class="hand-detail-backdrop" data-hand-backdrop hidden></div>
   <aside class="hand-detail" data-hand-detail role="dialog" aria-modal="true" aria-label="Hand detail" hidden>

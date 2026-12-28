@@ -16,6 +16,10 @@ import {
   type VillainProfile,
 } from '../../api/companionClient.ts';
 import { cardDisplaySymbol, tryParseCard } from '../../lib/cards.ts';
+import {
+  createAutoEvPanel,
+  type AutoEvPanelController,
+} from '../../components/auto-ev-panel/auto-ev-panel.ts';
 import templateHtml from './tourneys.html?raw';
 import './tourneys.css';
 
@@ -343,6 +347,57 @@ export function createTourneysView(options: TourneysViewOptions = {}): TourneysV
   const detailActionsEl = element.querySelector<HTMLElement>('[data-detail-actions]');
   const loadGtoBtn = element.querySelector<HTMLButtonElement>('[data-load-spot="gto"]');
   const loadVillainBtn = element.querySelector<HTMLButtonElement>('[data-load-spot="villain"]');
+  const autoEvBackdropEl = element.querySelector<HTMLElement>('[data-auto-ev-backdrop]');
+  const autoEvDrawerEl = element.querySelector<HTMLElement>('[data-auto-ev-drawer]');
+  const autoEvMountEl = element.querySelector<HTMLElement>('[data-auto-ev-mount]');
+  const autoEvSubtitleEl = element.querySelector<HTMLElement>('[data-auto-ev-subtitle]');
+  let autoEvPanel: AutoEvPanelController | null = null;
+  let autoEvOpen = false;
+
+  const syncAutoEvSubtitle = (): void => {
+    if (!autoEvSubtitleEl) return;
+    const parts: string[] = [];
+    if (state.player) parts.push(state.player);
+    if (state.selectedTourney !== null) parts.push(`tourney #${state.selectedTourney}`);
+    autoEvSubtitleEl.textContent = parts.length > 0
+      ? parts.join(' · ')
+      : 'Evaluate hands against the live solver';
+  };
+
+  const renderAutoEvDrawer = (): void => {
+    if (autoEvBackdropEl) autoEvBackdropEl.hidden = !autoEvOpen;
+    if (autoEvDrawerEl) {
+      autoEvDrawerEl.hidden = !autoEvOpen;
+      autoEvDrawerEl.classList.toggle('is-open', autoEvOpen);
+    }
+    if (autoEvPanel) {
+      autoEvPanel.setPlayer(state.player);
+      autoEvPanel.setIdTourney(state.selectedTourney);
+    }
+    syncAutoEvSubtitle();
+  };
+
+  const openAutoEv = (): void => {
+    if (!autoEvMountEl) return;
+    autoEvOpen = true;
+    if (!autoEvPanel) {
+      autoEvPanel = createAutoEvPanel({
+        client,
+        mount: autoEvMountEl,
+        player: state.player,
+        idTourney: state.selectedTourney,
+        onFinished: () => {
+          void refresh();
+        },
+      });
+    }
+    renderAutoEvDrawer();
+  };
+
+  const closeAutoEv = (): void => {
+    autoEvOpen = false;
+    renderAutoEvDrawer();
+  };
 
   const setPill = (key: 'api' | 'pt4' | 'solver', label: string, ok: boolean | null): void => {
     const el = pillEls[key];
@@ -594,6 +649,14 @@ export function createTourneysView(options: TourneysViewOptions = {}): TourneysV
       void refresh();
       return;
     }
+    if (target.closest('[data-open-auto-ev]')) {
+      openAutoEv();
+      return;
+    }
+    if (target.closest('[data-close-auto-ev]') || target === autoEvBackdropEl) {
+      closeAutoEv();
+      return;
+    }
     const modeBtn = target.closest<HTMLButtonElement>('[data-mode]');
     if (modeBtn && modeBtn.dataset.mode) {
       state.mode = modeBtn.dataset.mode as ParticipationMode;
@@ -635,6 +698,10 @@ export function createTourneysView(options: TourneysViewOptions = {}): TourneysV
   };
 
   const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && autoEvOpen) {
+      closeAutoEv();
+      return;
+    }
     if (event.key === 'Escape' && state.selectedHand !== null) {
       state.selectedHand = null;
       state.detail = null;
@@ -663,6 +730,8 @@ export function createTourneysView(options: TourneysViewOptions = {}): TourneysV
       element.removeEventListener('click', onClick);
       element.removeEventListener('change', onChange);
       element.removeEventListener('keydown', onKeyDown);
+      autoEvPanel?.destroy();
+      autoEvPanel = null;
       element.remove();
     },
   };
