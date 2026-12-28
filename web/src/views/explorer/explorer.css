@@ -29,6 +29,26 @@
   font-size: 0.9rem;
 }
 
+.explorer-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.explorer-header__title {
+  min-width: 0;
+}
+
+.explorer-header__toolbar,
+.explorer-panel-head__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .explorer-empty,
 .explorer-loading {
   display: flex;
@@ -280,8 +300,15 @@
   color: var(--explorer-muted);
 }
 
-.explorer-heatmap-host {
+.explorer-heatmap-host,
+.explorer-lock-host {
   min-width: 0;
+}
+
+.explorer-lock-host {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
 }
 
 .explorer-tabs {

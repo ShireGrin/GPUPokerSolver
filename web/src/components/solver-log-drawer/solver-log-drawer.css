@@ -1,0 +1,124 @@
+/* Solver Log Drawer: collapsible terminal-style log panel with polling controls. */
+
+.solver-log {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+  padding: var(--space-3, 12px) var(--space-4, 16px);
+  border-top: 1px solid var(--border, #243040);
+  background: var(--bg-elevated, #0f151d);
+  color: var(--text, #e6edf3);
+  font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
+}
+
+.solver-log__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+}
+
+.solver-log__titles {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2, 8px);
+  min-width: 0;
+}
+
+.solver-log__title {
+  margin: 0;
+  font-size: var(--text-sm, 12px);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #8b98a9);
+}
+
+.solver-log__status {
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-xs, 11px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.solver-log__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+  flex: 0 0 auto;
+}
+
+.solver-log__count-badge {
+  padding: 2px 9px;
+  border: 1px solid var(--border-strong, #33465e);
+  border-radius: 999px;
+  background: var(--panel-2, #161e29);
+  color: var(--text-muted, #8b98a9);
+  font-size: var(--text-xs, 11px);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.solver-log__toggle,
+.solver-log__autoscroll {
+  padding: 4px 10px;
+  font-size: var(--text-xs, 11px);
+}
+
+.solver-log__autoscroll.is-active {
+  background: var(--info-bg, rgba(59, 130, 246, 0.14));
+  border-color: var(--info, #3b82f6);
+  color: var(--text, #e6edf3);
+}
+
+.solver-log__toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
+.solver-log__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+}
+
+.solver-log__terminal {
+  height: 180px;
+  overflow-y: auto;
+  padding: var(--space-2, 8px) var(--space-3, 12px);
+  border: 1px solid var(--border, #243040);
+  border-radius: var(--radius-sm, 4px);
+  background: #06090d;
+  color: #cfe3ff;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: var(--text-xs, 11px);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.solver-log__line {
+  display: block;
+}
+
+.solver-log__line--warn {
+  color: var(--accent-strong, #fbbf24);
+}
+
+.solver-log__line--error {
+  color: var(--danger, #ef4444);
+}
+
+.solver-log__empty {
+  margin: 0;
+  color: var(--text-faint, #5f6c7d);
+  font-size: var(--text-xs, 11px);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+}
+
+.solver-log.is-expanded .solver-log__title {
+  color: var(--text, #e6edf3);
+}

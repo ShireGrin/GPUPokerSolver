@@ -59,6 +59,12 @@ export interface GameTreePanelController {
 const SUIT_ORDER: readonly SuitChar[] = ['s', 'h', 'd', 'c'];
 const RANK_ORDER = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'] as const;
 
+function formatPot(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Math.round(value * 100) / 100;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2).replace(/0$/, '');
+}
+
 function normalizeCardCode(input: string | null | undefined): string | null {
   if (!input) return null;
   const card = tryParseCard(input);
@@ -257,7 +263,7 @@ export function createGameTreePanel(options: GameTreePanelOptions = {}): GameTre
     if (typeof node.pot === 'number') {
       const pot = document.createElement('span');
       pot.className = 'game-tree__pot';
-      pot.textContent = `Pot ${node.pot}`;
+      pot.textContent = `Pot ${formatPot(node.pot)}`;
       btn.append(pot);
     }
 

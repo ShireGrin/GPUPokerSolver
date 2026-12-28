@@ -16,6 +16,8 @@ import {
   type TreeStructureNode,
   type TreeStructureResponse,
 } from '../../api/solverClient';
+import { CompanionClient } from '../../api/companionClient';
+import { downloadNodeCsv } from '../../lib/csvExport';
 import {
   cardDisplaySymbolColored,
   getLiveCards,
@@ -39,6 +41,10 @@ import {
   createComboDetailPanel,
   type ComboDetailPanelController,
 } from '../../components/combo-detail-panel/combo-detail-panel';
+import {
+  createNodeLockPanel,
+  type NodeLockPanelController,
+} from '../../components/node-lock-panel/node-lock-panel';
 import templateHtml from './explorer.html?raw';
 import './explorer.css';
 
@@ -269,6 +275,7 @@ export function createExplorerView(options: {
   if (!element) throw new Error('Explorer view template is empty');
 
   const client = options.client ?? new SolverClient();
+  const companionClient = new CompanionClient();
 
   const emptyState = element.querySelector<HTMLElement>('[data-empty-state]');
   const loadingState = element.querySelector<HTMLElement>('[data-loading-state]');
@@ -283,12 +290,9 @@ export function createExplorerView(options: {
   const heatmapHost = element.querySelector<HTMLElement>('[data-heatmap-host]');
   const heatmapStatus = element.querySelector<HTMLElement>('[data-heatmap-status]');
   const comboDetailHost = element.querySelector<HTMLElement>('[data-combo-detail-host]');
-  const lockSummary = element.querySelector<HTMLElement>('[data-lock-summary]');
-  const lockSliders = element.querySelector<HTMLElement>('[data-lock-sliders]');
-  const lockStatus = element.querySelector<HTMLElement>('[data-lock-status]');
-  const lockApplyBtn = element.querySelector<HTMLButtonElement>('[data-lock-apply]');
-  const lockClearBtn = element.querySelector<HTMLButtonElement>('[data-lock-clear]');
-  const lockResolveBtn = element.querySelector<HTMLButtonElement>('[data-lock-resolve]');
+  const nodeLockHost = element.querySelector<HTMLElement>('[data-node-lock-host]');
+  const dumpCsvBtn = element.querySelector<HTMLButtonElement>('[data-dump-csv]');
+  const saveSolveBtns = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-save-solve]'));
   const errorBanner = element.querySelector<HTMLElement>('[data-error-banner]');
   const tabButtons = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-tab]'));
   const tabPanels = Array.from(element.querySelectorAll<HTMLElement>('[data-tabpanel]'));
@@ -296,6 +300,7 @@ export function createExplorerView(options: {
   let matrix: RangeMatrixController | null = null;
   let treePanel: GameTreePanelController | null = null;
   let comboDetailPanel: ComboDetailPanelController | null = null;
+  let nodeLockPanel: NodeLockPanelController | null = null;
 
   let hasTree = false;
   let initialBoard = '';
@@ -314,6 +319,9 @@ export function createExplorerView(options: {
   let structureNodes: TreeStructureNode[] = [];
   let preselectedTurn = '';
   let preselectedRiver = '';
+  let painterMode = false;
+  let lockedHandClasses: ReadonlySet<string> = new Set<string>();
+  let saveStatusTimer: number | null = null;
 
   const setError = (message: string | null): void => {
     if (!errorBanner) return;
@@ -399,11 +407,39 @@ export function createExplorerView(options: {
     return comboDetailPanel;
   };
 
+  const ensureNodeLockPanel = (): NodeLockPanelController | null => {
+    if (!nodeLockHost) return null;
+    if (!nodeLockPanel) {
+      nodeLockPanel = createNodeLockPanel({
+        mount: nodeLockHost,
+        client,
+        onPainterChange: (active) => {
+          painterMode = active;
+          matrix?.setPainterMode(active);
+        },
+        onLocksChange: (lockedCombos) => {
+          const handClasses = new Set<string>();
+          for (const combo of lockedCombos) {
+            const handClass = normalizeComboToHandClass(combo);
+            if (handClass) handClasses.add(handClass);
+          }
+          lockedHandClasses = handClasses;
+          matrix?.setLockedClasses(lockedHandClasses);
+        },
+        onResolve: () => {
+          void reSolve();
+        },
+      });
+    }
+    return nodeLockPanel;
+  };
+
   const syncComboDetailSelection = (): void => {
     const panel = ensureComboDetailPanel();
     if (!panel) return;
     panel.setHovered(hoveredHandClass);
     panel.setPinned(pinnedHandClass);
+    ensureNodeLockPanel()?.setSelectedHandClass(selectedHandClass);
   };
 
   const buildHeatData = (node: ActionNodeResponse): RangeMatrixHeatData => {
@@ -583,25 +619,11 @@ export function createExplorerView(options: {
   };
 
   const renderLockPanel = (node: ActionNodeResponse | null, handClass: string | null): void => {
-    if (lockSummary) {
-      lockSummary.textContent = handClass ? `Selected: ${handClass}` : 'No hand class selected.';
-    }
-    if (lockApplyBtn) lockApplyBtn.disabled = !node || !handClass;
-    if (!lockSliders) return;
-    lockSliders.replaceChildren();
-    if (!node || !handClass) return;
-    for (let aIdx = 0; aIdx < node.actions.length; aIdx += 1) {
-      const action = node.actions[aIdx];
-      const row = document.createElement('label');
-      row.className = 'explorer-lock__row';
-      row.innerHTML = `<span>${escapeHtml(actionLabel(action))}</span><input type="range" min="0" max="100" value="0" data-lock-slider="${aIdx}" /><span class="explorer-lock__value" data-lock-value="${aIdx}">0%</span>`;
-      const input = row.querySelector<HTMLInputElement>('input');
-      const val = row.querySelector<HTMLElement>('[data-lock-value]');
-      input?.addEventListener('input', () => {
-        if (val) val.textContent = `${input.value}%`;
-      });
-      lockSliders.append(row);
-    }
+    const panel = ensureNodeLockPanel();
+    if (!panel) return;
+    panel.setBoard(cards);
+    panel.setSelectedHandClass(handClass);
+    panel.setNode(node);
   };
 
   const buildNodeWeights = (node: ActionNodeResponse): Record<string, number> => {
@@ -627,6 +649,8 @@ export function createExplorerView(options: {
         mount: heatmapHost,
         mode: 'strategy',
         readOnly: true,
+        lockedHandClasses,
+        painterMode,
         onHover: (detail) => {
           hoveredHandClass = detail?.handClass ?? null;
           syncComboDetailSelection();
@@ -638,17 +662,32 @@ export function createExplorerView(options: {
           syncComboDetailSelection();
           renderLockPanel(currentNode?.type === 'action' ? currentNode : null, selectedHandClass);
         },
+        onPaintCell: (detail) => {
+          if (!painterMode) return;
+          const panel = ensureNodeLockPanel();
+          if (!panel) return;
+          if (detail.weight > 0) {
+            void panel.lockCombo(detail.handClass);
+          } else {
+            void panel.unlockCombo(detail.handClass);
+          }
+        },
       });
     }
     if (node) {
       matrix.setWeights(buildNodeWeights(node));
       matrix.setHeatData(buildHeatData(node));
+      matrix.setLockedClasses(lockedHandClasses);
+      matrix.setPainterMode(painterMode);
       if (heatmapStatus) heatmapStatus.textContent = `${node.actions.length} actions · ${(node.combos ?? []).length} combos`;
     } else {
       matrix.setWeights({});
       matrix.setHeatData(null);
+      matrix.setLockedClasses(null);
+      matrix.setPainterMode(painterMode);
       if (heatmapStatus) heatmapStatus.textContent = 'No action node';
     }
+    if (dumpCsvBtn) dumpCsvBtn.disabled = !node;
     ensureComboDetailPanel()?.setHeatData(node ? buildHeatData(node) : {});
     syncComboDetailSelection();
   };
@@ -764,54 +803,53 @@ export function createExplorerView(options: {
     }
   };
 
-  const applyLock = async (): Promise<void> => {
-    if (!currentNode || currentNode.type !== 'action' || !selectedHandClass) return;
-    const node = currentNode;
-    const combos = node.combos ?? [];
-    const sliderValues = Array.from(lockSliders?.querySelectorAll<HTMLInputElement>('[data-lock-slider]') ?? [])
-      .map((el) => Number(el.value) / 100);
-    const total = sliderValues.reduce((sum, v) => sum + (Number.isFinite(v) ? v : 0), 0);
-    const normalized = total > 0 ? sliderValues.map((v) => v / total) : sliderValues.map(() => 0);
-    const actionCount = node.actions.length;
-    const strategy: number[] = [];
-    const mask: boolean[] = [];
-    for (let aIdx = 0; aIdx < actionCount; aIdx += 1) {
-      for (let comboIdx = 0; comboIdx < combos.length; comboIdx += 1) {
-        const combo = combos[comboIdx];
-        const matches = combo && normalizeComboToHandClass(combo) === selectedHandClass;
-        strategy.push(matches ? normalized[aIdx] ?? 0 : 0);
-        mask.push(Boolean(matches));
-      }
-    }
-    try {
-      const res = await client.lockNode({ node_id: node.node_id, strategy, mask });
-      if (lockStatus) lockStatus.textContent = `Locks applied (${res.active_locks} active).`;
-    } catch (error) {
-      if (lockStatus) lockStatus.textContent = error instanceof Error ? `Lock failed: ${error.message}` : 'Lock failed.';
-    }
-  };
-
-  const clearLocks = async (): Promise<void> => {
-    try {
-      const res = await client.clearLocks();
-      if (lockStatus) lockStatus.textContent = `All locks cleared (${res.active_locks} active).`;
-    } catch (error) {
-      if (lockStatus) lockStatus.textContent = error instanceof Error ? `Clear failed: ${error.message}` : 'Clear failed.';
-    }
-  };
-
   const reSolve = async (): Promise<void> => {
     try {
       await client.startSolve({ engine: 'gpu_hip', precision: 'bf16', gpu_mode: 'auto', iterations: 4000, accuracy: 0.5, log_interval: 40 });
-      if (lockStatus) lockStatus.textContent = 'Re-solve started.';
+      setError(null);
     } catch (error) {
-      if (lockStatus) lockStatus.textContent = error instanceof Error ? `Re-solve failed: ${error.message}` : 'Re-solve failed.';
+      setError(error instanceof Error ? `Re-solve failed: ${error.message}` : 'Re-solve failed.');
     }
   };
 
-  lockApplyBtn?.addEventListener('click', () => { void applyLock(); });
-  lockClearBtn?.addEventListener('click', () => { void clearLocks(); });
-  lockResolveBtn?.addEventListener('click', () => { void reSolve(); });
+  const handleDumpCsv = (): void => {
+    if (!currentNode || currentNode.type !== 'action') {
+      setError('Dump CSV requires an action node.');
+      return;
+    }
+    try {
+      downloadNodeCsv(currentNode);
+    } catch (error) {
+      setError(error instanceof Error ? `CSV export failed: ${error.message}` : 'CSV export failed.');
+    }
+  };
+
+  const handleSaveSolve = async (): Promise<void> => {
+    for (const btn of saveSolveBtns) btn.disabled = true;
+    try {
+      const saved = await companionClient.saveSolve({});
+      setError(null);
+      if (saveStatusTimer !== null) window.clearTimeout(saveStatusTimer);
+      for (const btn of saveSolveBtns) {
+        btn.textContent = `Saved #${saved.id_solve}`;
+      }
+      saveStatusTimer = window.setTimeout(() => {
+        for (const btn of saveSolveBtns) {
+          btn.disabled = false;
+          btn.textContent = 'Save Solve';
+        }
+        saveStatusTimer = null;
+      }, 2500);
+    } catch (error) {
+      setError(error instanceof Error ? `Save solve failed: ${error.message}` : 'Save solve failed.');
+      for (const btn of saveSolveBtns) btn.disabled = false;
+    }
+  };
+
+  dumpCsvBtn?.addEventListener('click', handleDumpCsv);
+  for (const btn of saveSolveBtns) {
+    btn.addEventListener('click', () => { void handleSaveSolve(); });
+  }
 
   let prevState = sharedSolverTelemetry.getSnapshot().state;
   const unsubscribeTelemetry = sharedSolverTelemetry.subscribe((snap) => {
@@ -861,9 +899,11 @@ export function createExplorerView(options: {
     window.removeEventListener('setup:explore-strategy', onReloadEvent);
     window.removeEventListener('setup:tree-built', onTreeBuilt);
     window.removeEventListener('setup:runout-changed', onRunoutChanged);
+    if (saveStatusTimer !== null) window.clearTimeout(saveStatusTimer);
     matrix?.destroy();
     treePanel?.destroy?.();
     comboDetailPanel?.destroy?.();
+    nodeLockPanel?.destroy?.();
     element.remove();
   };
 
@@ -871,6 +911,7 @@ export function createExplorerView(options: {
 
   ensureTreePanel();
   ensureComboDetailPanel();
+  ensureNodeLockPanel();
   void loadHealthAndTree();
 
   return element;

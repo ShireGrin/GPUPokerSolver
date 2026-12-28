@@ -1,6 +1,16 @@
 <div class="range-matrix" data-range-matrix>
   <div class="range-matrix__toolbar">
-    <div class="range-matrix__modes" data-range-modes role="group" aria-label="Matrix display mode"></div>
+    <div class="range-matrix__toolbar-group">
+      <div class="range-matrix__modes" data-range-modes role="group" aria-label="Matrix display mode"></div>
+      <button
+        type="button"
+        class="range-matrix__painter-toggle"
+        data-painter-toggle
+        aria-pressed="false"
+        title="Toggle painter mode (drag to paint cells)"
+        hidden
+      >Painter</button>
+    </div>
     <div class="range-matrix__readout" data-range-readout role="status" aria-live="polite"></div>
   </div>
   <div class="range-matrix__grid" data-range-grid role="grid" aria-label="13 by 13 hand class range matrix"></div>
