@@ -17,7 +17,7 @@ import {
 } from '../lib/useSolverTelemetry.ts';
 import type { SolverState } from '../api/solverClient.ts';
 
-export type ShellView = 'tourneys' | 'setup' | 'strategy' | 'stats-mda';
+export type ShellView = 'tourneys' | 'setup' | 'strategy' | 'trainer' | 'stats-mda';
 
 export interface AppShellOptions {
   store?: SolverTelemetryStore;

@@ -303,6 +303,7 @@ export function createExplorerView(options: {
   const toolbarSolveBtn = element.querySelector<HTMLButtonElement>('[data-toolbar-solve]');
   const toolbarStopBtn = element.querySelector<HTMLButtonElement>('[data-toolbar-stop]');
   const saveSolveBtns = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-save-solve]'));
+  const practiceSpotBtns = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-practice-spot]'));
   const errorBanner = element.querySelector<HTMLElement>('[data-error-banner]');
   const tabButtons = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-tab]'));
   const tabPanels = Array.from(element.querySelectorAll<HTMLElement>('[data-tabpanel]'));
@@ -1167,6 +1168,14 @@ export function createExplorerView(options: {
       for (const btn of saveSolveBtns) btn.disabled = false;
     }
   };
+
+  const handlePracticeSpot = (): void => {
+    const detail = { nodeId: currentNodeId, board: normalizeBoardString(cards) };
+    window.dispatchEvent(new CustomEvent('explorer:practice-spot', { detail }));
+  };
+  for (const btn of practiceSpotBtns) {
+    btn.addEventListener('click', handlePracticeSpot);
+  }
 
   dumpCsvBtn?.addEventListener('click', handleDumpCsv);
   toolbarSolveBtn?.addEventListener('click', () => { void handleToolbarSolve(); });

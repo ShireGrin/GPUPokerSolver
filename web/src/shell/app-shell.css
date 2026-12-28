@@ -311,14 +311,16 @@
     overflow-x: hidden;
   }
 
-  .app-view[data-view-panel='strategy'] {
+  .app-view[data-view-panel='strategy'],
+  .app-view[data-view-panel='trainer'] {
     display: flex;
     flex-direction: column;
     overflow: hidden;
     padding: 0;
   }
 
-  .app-view[data-view-panel='strategy'][hidden] {
+  .app-view[data-view-panel='strategy'][hidden],
+  .app-view[data-view-panel='trainer'][hidden] {
     display: none;
   }
 }
