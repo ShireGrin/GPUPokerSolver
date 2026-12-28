@@ -36,6 +36,7 @@ from pt4 import (
     fetch_villain_name,
 )
 from ranges import baseline_gto_ranges, build_solver_payload, lookup_cluster_range
+from stats import StatsError, get_stats_ranges, get_stats_summary
 
 logger = logging.getLogger(__name__)
 
@@ -690,3 +691,78 @@ def mda_range_save(payload: MdaRangeSaveRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"failed to save MDA range: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# PT4 stats + range analytics
+# ---------------------------------------------------------------------------
+@app.get("/stats/summary")
+def stats_summary(
+    player: str | None = Query(default=None),
+    db: str | None = Query(default=None),
+    position: str | None = Query(default=None),
+    min_stack_bb: float | None = Query(default=None),
+    max_stack_bb: float | None = Query(default=None),
+    min_buyin: float | None = Query(default=None),
+    max_buyin: float | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    tourney_id: int | None = Query(default=None),
+) -> dict[str, Any]:
+    try:
+        return get_stats_summary(
+            player=player,
+            db=db,
+            position=position,
+            min_stack_bb=min_stack_bb,
+            max_stack_bb=max_stack_bb,
+            min_buyin=min_buyin,
+            max_buyin=max_buyin,
+            date_from=date_from,
+            date_to=date_to,
+            tourney_id=tourney_id,
+        )
+    except StatsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"failed to load stats summary: {exc}"
+        ) from exc
+
+
+@app.get("/stats/ranges")
+def stats_ranges(
+    player: str | None = Query(default=None),
+    db: str | None = Query(default=None),
+    position: str | None = Query(default=None),
+    min_stack_bb: float | None = Query(default=None),
+    max_stack_bb: float | None = Query(default=None),
+    min_buyin: float | None = Query(default=None),
+    max_buyin: float | None = Query(default=None),
+    date_from: str | None = Query(default=None),
+    date_to: str | None = Query(default=None),
+    tourney_id: int | None = Query(default=None),
+    action: str = Query(default="vpip"),
+) -> dict[str, Any]:
+    try:
+        return get_stats_ranges(
+            player=player,
+            db=db,
+            position=position,
+            min_stack_bb=min_stack_bb,
+            max_stack_bb=max_stack_bb,
+            min_buyin=min_buyin,
+            max_buyin=max_buyin,
+            date_from=date_from,
+            date_to=date_to,
+            tourney_id=tourney_id,
+            action=action,
+        )
+    except StatsError as exc:
+        detail = str(exc)
+        status = 400 if detail.startswith("Unknown ") else 503
+        raise HTTPException(status_code=status, detail=detail) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"failed to load stats ranges: {exc}"
+        ) from exc
