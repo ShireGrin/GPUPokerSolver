@@ -18,6 +18,7 @@ if COMPANION_DIR not in sys.path:
 import app as companion_app
 import db as companion_db
 import pt4 as companion_pt4
+import stats as companion_stats
 
 
 class FakeCursor:
@@ -473,3 +474,337 @@ def test_delete_solve_missing_returns_404(monkeypatch):
     client = TestClient(companion_app.app)
     resp = client.delete("/solves/404")
     assert resp.status_code == 404
+
+
+def test_mda_filters_endpoint(monkeypatch):
+    cluster_cols = [
+        ("id_cluster",), ("cluster_name",), ("vpip_mean",), ("pfr_mean",),
+        ("threebet_mean",), ("af_mean",), ("wtsd_mean",),
+    ]
+    scenario_cols = [
+        ("id_scenario",), ("name",), ("description",), ("frequency",),
+        ("typical_pot_bb",), ("parent_scenario_id",),
+    ]
+    position_cols = [("id_position",), ("name",), ("seat_order",)]
+    stack_cols = [("id_stack_cluster",), ("cluster_name",), ("bb_min",), ("bb_max",)]
+    _make_conn(
+        monkeypatch,
+        [
+            (cluster_cols, [(1, "TAG", 22.5, 18.0, 7.0, 2.1, 28.0)]),
+            (scenario_cols, [(3, "BTN Open", "desc", 0.5, 2.5, None)]),
+            (position_cols, [(2, "BTN", 4)]),
+            (stack_cols, [(1, "Mid", 20.0, 35.0)]),
+        ],
+    )
+    client = TestClient(companion_app.app)
+    resp = client.get("/mda/filters")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["clusters"][0]["cluster_name"] == "TAG"
+    assert body["scenarios"][0]["id_scenario"] == 3
+    assert body["positions"][0]["name"] == "BTN"
+    assert body["stack_clusters"][0]["bb_min"] == 20.0
+
+
+def test_mda_range_exact_clean_and_raw(monkeypatch):
+    cols = [("range_text",), ("range_true",), ("range_counts",)]
+    row = ("AA:1.00,KK:0.50", "AA:0.80,KK:0.40", "AA:10.0,KK:5.0")
+    _make_conn(monkeypatch, [(cols, [row])])
+    client = TestClient(companion_app.app)
+
+    clean = client.get(
+        "/mda/range",
+        params={"cluster_id": 1, "scenario_id": 2, "position_id": 3, "stack_id": 4},
+    )
+    assert clean.status_code == 200
+    cbody = clean.json()
+    assert cbody["editable"] is True
+    assert cbody["rows_matched"] == 1
+    assert cbody["total_hands"] == 15
+    assert cbody["hands"]["AA"] == {"weight": 1.0, "count": 10.0}
+    assert cbody["range_text"] == "AA:1.00:10.0,KK:0.50:5.0"
+
+    _make_conn(monkeypatch, [(cols, [row])])
+    raw = client.get(
+        "/mda/range",
+        params={
+            "cluster_id": 1, "scenario_id": 2, "position_id": 3, "stack_id": 4,
+            "clean": False,
+        },
+    )
+    assert raw.status_code == 200
+    rbody = raw.json()
+    assert rbody["hands"]["AA"]["weight"] == pytest.approx(0.80)
+    assert rbody["hands"]["KK"]["weight"] == pytest.approx(0.40)
+
+
+def test_mda_range_wildcard_aggregate_clean_and_raw(monkeypatch):
+    cols = [("range_text",), ("range_true",), ("range_counts",)]
+    rows = [
+        ("AA:1.0,KK:1.0", "AA:1.0,KK:1.0", "AA:10.0,KK:8.0,QQ:1.0"),
+        ("AA:1.0,KK:1.0", "AA:1.0,KK:1.0", "AA:10.0,KK:8.0,QQ:1.0"),
+    ]
+    _make_conn(monkeypatch, [(cols, rows)])
+    client = TestClient(companion_app.app)
+
+    # Clean Solver Mode: ceiling = mean of top 5 (AA=20, KK=16, QQ=2) = 12.67
+    # QQ ratio 2/12.67 = 0.158 < 0.20 -> dropped.
+    clean = client.get("/mda/range", params={"cluster_id": 1})
+    assert clean.status_code == 200
+    cbody = clean.json()
+    assert cbody["editable"] is False
+    assert cbody["rows_matched"] == 2
+    assert set(cbody["hands"]) == {"AA", "KK"}
+    assert cbody["hands"]["AA"]["count"] == pytest.approx(20.0)
+    assert cbody["hands"]["AA"]["weight"] == pytest.approx(1.0)
+    assert cbody["hands"]["KK"]["weight"] == pytest.approx(1.0)
+    assert cbody["hands"]["KK"]["count"] == pytest.approx(16.0)
+
+    # Raw mode: normalize by max_count (20), keep all hands.
+    _make_conn(monkeypatch, [(cols, rows)])
+    raw = client.get("/mda/range", params={"cluster_id": 1, "clean": False})
+    assert raw.status_code == 200
+    rbody = raw.json()
+    assert set(rbody["hands"]) == {"AA", "KK", "QQ"}
+    assert rbody["hands"]["QQ"]["weight"] == pytest.approx(2.0 / 20.0)
+    assert rbody["total_hands"] == 38
+
+
+def test_mda_range_put_success(monkeypatch):
+    executed = []
+
+    class SaveCursor(FakeCursor):
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            return super().execute(sql, params)
+
+    cur = SaveCursor([])
+    conn = FakeConnection(cur)
+
+    @contextmanager
+    def _ctx(*args, **kwargs):
+        yield conn
+
+    monkeypatch.setattr(companion_app, "solver_connection", _ctx)
+    client = TestClient(companion_app.app)
+    resp = client.put(
+        "/mda/range",
+        json={
+            "cluster_id": 1,
+            "scenario_id": 2,
+            "position_id": 3,
+            "stack_id": 4,
+            "range_text": "AA:1.00,KK:0.50",
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["cluster_id"] == 1
+    assert len(executed) == 1
+    sql, params = executed[0]
+    assert "ON CONFLICT (id_cluster, id_position, id_scenario, id_stack_cluster)" in sql
+    assert params == (1, 3, 2, 4, "AA:1.00,KK:0.50")
+
+
+def test_mda_range_put_rejects_wildcard():
+    client = TestClient(companion_app.app)
+    resp = client.put(
+        "/mda/range",
+        json={
+            "cluster_id": 0,
+            "scenario_id": 2,
+            "position_id": 3,
+            "stack_id": 4,
+            "range_text": "AA:1.00",
+        },
+    )
+    assert resp.status_code == 400
+    assert "aggregate range" in resp.json()["detail"]
+
+
+def _make_stats_conn(monkeypatch, pt4_responses, solver_responses=None):
+    """Patch pt4_connection and solver_connection inside companion.stats."""
+    pt4_cur = FakeCursor(pt4_responses)
+    pt4_conn = FakeConnection(pt4_cur)
+    solver_cur = FakeCursor(solver_responses or [])
+    solver_conn = FakeConnection(solver_cur)
+
+    @contextmanager
+    def _pt4_ctx(*args, **kwargs):
+        yield pt4_conn
+
+    @contextmanager
+    def _solver_ctx(*args, **kwargs):
+        yield solver_conn
+
+    monkeypatch.setattr(companion_stats, "pt4_connection", _pt4_ctx)
+    monkeypatch.setattr(companion_stats, "solver_connection", _solver_ctx)
+    return pt4_cur, solver_cur
+
+
+def test_normalize_hole_cards_169_classes():
+    assert companion_stats.normalize_hole_cards("AsAh") == "AA"
+    assert companion_stats.normalize_hole_cards("AhKd") == "AKo"
+    assert companion_stats.normalize_hole_cards("KhAh") == "AKs"
+    assert companion_stats.normalize_hole_cards("2d7c") == "72o"
+    assert companion_stats.normalize_hole_cards("7s2s") == "72s"
+    # Real PT4 lookup_hole_cards 3-char codes
+    assert companion_stats.normalize_hole_cards("AA") == "AA"
+    assert companion_stats.normalize_hole_cards("AKs") == "AKs"
+    assert companion_stats.normalize_hole_cards("AKo") == "AKo"
+    assert companion_stats.normalize_hole_cards("72s") == "72s"
+    assert companion_stats.normalize_hole_cards(None) is None
+    assert companion_stats.normalize_hole_cards("") is None
+
+
+def test_stats_summary_endpoint(monkeypatch):
+    _make_stats_conn(
+        monkeypatch,
+        [
+            # overall summary row
+            [(120, 36, 24, 6, 15.5, 8.25)],
+            # by position rows: label, count, vpip, pfr, net, ev
+            [("BTN", 60, 30, 24, 10.0, 6.0), ("BB", 60, 6, 0, 5.5, 2.25)],
+            # by stack bucket rows: stack_bucket, count, vpip, pfr, net, ev
+            [("8-20bb", 50, 20, 12, 7.0, 4.0), ("20-35bb", 70, 16, 12, 8.5, 4.25)],
+        ],
+        solver_responses=[[(3, 0.42)]],
+    )
+    client = TestClient(companion_app.app)
+    resp = client.get(
+        "/stats/summary",
+        params={
+            "player": "Hero",
+            "position": "BTN",
+            "min_stack_bb": 10,
+            "max_stack_bb": 40,
+            "min_buyin": 1,
+            "max_buyin": 100,
+            "date_from": "2026-01-01",
+            "date_to": "2026-12-31",
+            "tourney_id": 42,
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    overall = body["overall"]
+    assert overall["hands"] == 120
+    assert overall["vpip_pct"] == pytest.approx(30.0)
+    assert overall["pfr_pct"] == pytest.approx(20.0)
+    assert overall["threebet_pct"] == pytest.approx(5.0)
+    assert overall["net_bb"] == pytest.approx(15.5)
+    assert overall["ev_bb"] == pytest.approx(8.25)
+    assert overall["gto_decisions"] == 3
+    assert overall["total_ev_loss"] == pytest.approx(0.42)
+    by_pos = {p["position"]: p for p in body["by_position"]}
+    assert by_pos["BTN"]["hands"] == 60
+    assert by_pos["BTN"]["vpip_pct"] == pytest.approx(50.0)
+    assert by_pos["BB"]["pfr_pct"] == pytest.approx(0.0)
+    by_stack = {s["bucket"]: s for s in body["by_stack"]}
+    assert by_stack["0-8bb"]["hands"] == 0
+    assert by_stack["8-20bb"]["hands"] == 50
+    assert by_stack["20-35bb"]["hands"] == 70
+
+
+def test_stats_summary_texassolver_degradation(monkeypatch):
+    _make_stats_conn(
+        monkeypatch,
+        [
+            [(10, 4, 2, 0, 1.0, 0.5)],
+            [],
+            [],
+        ],
+        solver_responses=[RuntimeError("solver DB down")],
+    )
+    client = TestClient(companion_app.app)
+    resp = client.get("/stats/summary")
+    assert resp.status_code == 200
+    overall = resp.json()["overall"]
+    assert overall["gto_decisions"] == 0
+    assert overall["total_ev_loss"] == pytest.approx(0.0)
+
+
+def test_stats_summary_db_unreachable_returns_503(monkeypatch):
+    @contextmanager
+    def _boom(*args, **kwargs):
+        raise RuntimeError("pt4 unreachable")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(companion_stats, "pt4_connection", _boom)
+    client = TestClient(companion_app.app)
+    resp = client.get("/stats/summary")
+    assert resp.status_code == 503
+    assert "unreachable" in resp.json()["detail"].lower()
+
+
+def test_stats_ranges_endpoint(monkeypatch):
+    executed = []
+
+    class RecordingStatsCursor(FakeCursor):
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            return super().execute(sql, params)
+
+    cur = RecordingStatsCursor(
+        [
+            [
+                ("AsAh", 20, 20, 10.0, 8.0),
+                ("AhKd", 40, 20, 5.0, 2.0),
+                ("KhQh", 20, 10, 4.0, 1.0),
+            ]
+        ]
+    )
+    conn = FakeConnection(cur)
+
+    @contextmanager
+    def _ctx(*args, **kwargs):
+        yield conn
+
+    monkeypatch.setattr(companion_stats, "pt4_connection", _ctx)
+    client = TestClient(companion_app.app)
+    resp = client.get(
+        "/stats/ranges",
+        params={"player": "Hero", "position": "BTN", "action": "vpip"},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["total_dealt"] == 80
+    assert body["total_played"] == 50
+    assert body["hands"]["AA"]["freq"] == pytest.approx(1.0)
+    assert body["hands"]["AKo"]["freq"] == pytest.approx(0.5)
+    assert body["hands"]["KQs"]["freq"] == pytest.approx(0.5)
+    range_parts = dict(p.split(":") for p in body["range_text"].split(","))
+    assert float(range_parts["AA"]) == pytest.approx(1.0)
+    assert float(range_parts["AKo"]) == pytest.approx(0.5)
+    assert float(range_parts["KQs"]) == pytest.approx(0.5)
+    # filters must be parameterized, not interpolated into the SQL
+    sql, params = executed[0]
+    assert "Hero" not in sql
+    assert "lookup_hole_cards" in sql
+    assert "p.player_name" in sql
+    assert params == [["hero"], "BTN"]
+
+
+def test_stats_ranges_default_action_and_invalid_action(monkeypatch):
+    _cur, _ = _make_stats_conn(monkeypatch, [[]])
+    client = TestClient(companion_app.app)
+    resp = client.get("/stats/ranges")
+    assert resp.status_code == 200
+    assert resp.json()["range_text"] == ""
+
+    bad = client.get("/stats/ranges", params={"action": "bogus"})
+    assert bad.status_code == 400
+
+
+def test_stats_ranges_db_unreachable_returns_503(monkeypatch):
+    @contextmanager
+    def _boom(*args, **kwargs):
+        raise RuntimeError("pt4 unreachable")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(companion_stats, "pt4_connection", _boom)
+    client = TestClient(companion_app.app)
+    resp = client.get("/stats/ranges")
+    assert resp.status_code == 503
+
