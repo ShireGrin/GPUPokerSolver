@@ -185,13 +185,24 @@ export function createSolverLogDrawer(options: SolverLogDrawerOptions = {}): Sol
         if (lines.length > maxLines) {
           lines = lines.slice(lines.length - maxLines);
         }
-        // Advance the cursor using the total count reported by the server when available.
-        if (typeof response.count === 'number' && Number.isFinite(response.count)) {
+        // Advance the cursor using monotonic sequence numbers reported by the server.
+        const lastSeq = incoming.reduce<number | null>((acc, line) => {
+          return typeof line.seq === 'number' && Number.isFinite(line.seq)
+            ? Math.max(acc ?? line.seq, line.seq)
+            : acc;
+        }, null);
+        if (typeof response.next_seq === 'number' && Number.isFinite(response.next_seq)) {
+          since = response.next_seq;
+        } else if (lastSeq !== null) {
+          since = lastSeq + 1;
+        } else if (typeof response.count === 'number' && Number.isFinite(response.count)) {
           since = response.count;
         } else {
           since += incoming.length;
         }
         renderLines();
+      } else if (typeof response.next_seq === 'number' && Number.isFinite(response.next_seq)) {
+        since = response.next_seq;
       } else if (typeof response.count === 'number' && Number.isFinite(response.count)) {
         since = response.count;
       }
@@ -210,15 +221,21 @@ export function createSolverLogDrawer(options: SolverLogDrawerOptions = {}): Sol
 
   const clearLog = async (): Promise<void> => {
     if (destroyed) return;
+    let nextSince = since;
     try {
-      if (client) await client.clearSolveLogs();
+      if (client) {
+        const res = await client.clearSolveLogs();
+        if (res && typeof res.next_seq === 'number' && Number.isFinite(res.next_seq)) {
+          nextSince = res.next_seq;
+        }
+      }
     } catch (error) {
       if (!(error instanceof SolverApiError && error.status === 404)) {
         // Non-404 clear failures are swallowed to keep the UI responsive.
       }
     }
     lines = [];
-    since = 0;
+    since = nextSince;
     renderLines();
     setStatus('Log cleared');
   };

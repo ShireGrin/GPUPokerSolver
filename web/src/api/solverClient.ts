@@ -163,6 +163,7 @@ export interface SolveStopResponse {
 }
 
 export interface SolveLogLine {
+  seq?: number;
   ts?: number;
   level?: string;
   message?: string;
@@ -172,8 +173,14 @@ export interface SolveLogLine {
 
 export interface SolveLogsResponse {
   lines: SolveLogLine[];
+  next_seq?: number;
   count?: number;
   error?: string;
+}
+
+export interface SolveLogsClearResponse {
+  status?: string;
+  next_seq?: number;
 }
 
 export interface NodeAction {
@@ -460,9 +467,9 @@ export class SolverClient {
     }
   }
 
-  async clearSolveLogs(): Promise<SolveStopResponse | null> {
+  async clearSolveLogs(): Promise<SolveLogsClearResponse | null> {
     try {
-      return await this.request<SolveStopResponse>('POST', '/solve/logs/clear');
+      return await this.request<SolveLogsClearResponse>('POST', '/solve/logs/clear');
     } catch (error) {
       if (error instanceof SolverApiError && error.status === 404) {
         return null;

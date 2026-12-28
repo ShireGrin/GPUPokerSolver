@@ -83,8 +83,7 @@ function formatPotStack(solve: SavedSolveSummary): string {
 function formatExploitability(solve: SavedSolveSummary): string {
   const raw = toFiniteNumber(solve.exploitability ?? solve.exploitability_pct);
   if (raw === null) return '—';
-  const pct = raw <= 1 ? raw * 100 : raw;
-  return `${pct.toFixed(2)}%`;
+  return `${raw.toFixed(raw < 1 ? 3 : 2)}%`;
 }
 
 function isLocked(solve: SavedSolveSummary): boolean {
