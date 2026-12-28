@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
+from pydantic import BaseModel
 
 from db import (
     default_players,
@@ -20,6 +21,7 @@ from db import (
     solver_connection,
     solver_url,
 )
+from mda import fetch_mda_filters, load_mda_range, save_mda_range
 from pt4 import (
     classify_smart_participation,
     decode_board,
@@ -618,3 +620,73 @@ def delete_solve(id_solve: int) -> dict[str, Any]:
     if deleted == 0:
         raise HTTPException(status_code=404, detail="solve not found")
     return {"status": "ok", "id_solve": id_solve}
+
+
+class MdaRangeSaveRequest(BaseModel):
+    cluster_id: int
+    scenario_id: int
+    position_id: int
+    stack_id: int
+    range_text: str
+
+
+@app.get("/mda/filters")
+def mda_filters() -> dict[str, Any]:
+    try:
+        with solver_connection() as conn:
+            return fetch_mda_filters(conn)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to load MDA filters: {exc}") from exc
+
+
+@app.get("/mda/range")
+def mda_range(
+    cluster_id: int = Query(default=0),
+    scenario_id: int = Query(default=0),
+    position_id: int = Query(default=0),
+    stack_id: int = Query(default=0),
+    clean: bool = Query(default=True),
+) -> dict[str, Any]:
+    try:
+        with solver_connection() as conn:
+            return load_mda_range(
+                conn,
+                cluster_id=cluster_id,
+                scenario_id=scenario_id,
+                position_id=position_id,
+                stack_id=stack_id,
+                clean=clean,
+            )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to load MDA range: {exc}") from exc
+
+
+@app.put("/mda/range")
+def mda_range_save(payload: MdaRangeSaveRequest) -> dict[str, Any]:
+    if (
+        payload.cluster_id == 0
+        or payload.scenario_id == 0
+        or payload.position_id == 0
+        or payload.stack_id == 0
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Cannot save to an aggregate range; select specific cluster, "
+                "scenario, position, and stack."
+            ),
+        )
+    try:
+        with solver_connection() as conn:
+            return save_mda_range(
+                conn,
+                cluster_id=payload.cluster_id,
+                scenario_id=payload.scenario_id,
+                position_id=payload.position_id,
+                stack_id=payload.stack_id,
+                range_text=payload.range_text,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"failed to save MDA range: {exc}") from exc
