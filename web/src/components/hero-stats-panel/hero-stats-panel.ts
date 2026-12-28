@@ -352,7 +352,8 @@ export function createHeroStatsPanel(
   const buildHeatData = (ranges: StatsRangesResponse): RangeMatrixHeatData => {
     const heat: Record<string, HandHeatData> = {};
     for (const [code, hand] of Object.entries(ranges.hands ?? {})) {
-      const ev = Number(hand?.ev_bb_per_100 ?? NaN);
+      // Display total EV in BB (naturally sample-size weighted and sums directly to the EV BB KPI).
+      const ev = Number(hand?.ev_bb ?? NaN);
       const dealt = Number(hand?.dealt ?? 0);
       const played = Number(hand?.played ?? 0);
       const subLabel = dealt > 0 ? `${played}/${dealt}` : '';
