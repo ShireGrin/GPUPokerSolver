@@ -86,8 +86,6 @@
 
   <p class="hero-stats__banner hero-stats__banner--error" data-stats-error role="alert" hidden></p>
 
-  <section class="hero-stats__kpis" data-stats-kpis aria-label="Hero KPI summary"></section>
-
   <div class="hero-stats__workspace">
     <section class="card hero-stats__ranges-card">
       <div class="hero-stats__ranges-head">
@@ -112,44 +110,48 @@
       </div>
     </section>
 
-    <div class="hero-stats__breakdowns">
-      <section class="card hero-stats__table-card">
-        <h3 class="card__title">By Position</h3>
-        <div class="hero-stats__table-wrap">
-          <table class="hero-stats__table">
-            <thead>
-              <tr>
-                <th>Pos</th>
-                <th class="num">Hands</th>
-                <th class="num">VPIP</th>
-                <th class="num">PFR</th>
-                <th class="num">Net BB</th>
-                <th class="num">EV BB</th>
-              </tr>
-            </thead>
-            <tbody data-stats-by-position></tbody>
-          </table>
-        </div>
-      </section>
+    <div class="hero-stats__sidebar">
+      <section class="hero-stats__kpis" data-stats-kpis aria-label="Hero KPI summary"></section>
 
-      <section class="card hero-stats__table-card">
-        <h3 class="card__title">By Stack</h3>
-        <div class="hero-stats__table-wrap">
-          <table class="hero-stats__table">
-            <thead>
-              <tr>
-                <th>Stack</th>
-                <th class="num">Hands</th>
-                <th class="num">VPIP</th>
-                <th class="num">PFR</th>
-                <th class="num">Net BB</th>
-                <th class="num">EV BB</th>
-              </tr>
-            </thead>
-            <tbody data-stats-by-stack></tbody>
-          </table>
-        </div>
-      </section>
+      <div class="hero-stats__breakdowns">
+        <section class="card hero-stats__table-card">
+          <h3 class="card__title">By Position</h3>
+          <div class="hero-stats__table-wrap">
+            <table class="hero-stats__table">
+              <thead>
+                <tr>
+                  <th>Pos</th>
+                  <th class="num">Hands</th>
+                  <th class="num">VPIP</th>
+                  <th class="num">PFR</th>
+                  <th class="num">Net BB</th>
+                  <th class="num">EV BB</th>
+                </tr>
+              </thead>
+              <tbody data-stats-by-position></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card hero-stats__table-card">
+          <h3 class="card__title">By Stack</h3>
+          <div class="hero-stats__table-wrap">
+            <table class="hero-stats__table">
+              <thead>
+                <tr>
+                  <th>Stack</th>
+                  <th class="num">Hands</th>
+                  <th class="num">VPIP</th>
+                  <th class="num">PFR</th>
+                  <th class="num">Net BB</th>
+                  <th class="num">EV BB</th>
+                </tr>
+              </thead>
+              <tbody data-stats-by-stack></tbody>
+            </table>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 </section>
