@@ -298,22 +298,24 @@
   overflow: auto;
 }
 
-/* Strategy Studio fills the viewport below the top bar on desktop. */
+/* Strategy Studio fills the viewport below the top bar on desktop; other tabs scroll cleanly. */
 @media (min-width: 821px) {
   .app-shell {
-    height: calc(100dvh - var(--topbar-height));
+    height: 100dvh;
     min-height: 0;
+    overflow: hidden;
   }
 
   .app-view {
-    overflow: hidden;
-    padding: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   .app-view[data-view-panel='strategy'] {
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    padding: 0;
   }
 
   .app-view[data-view-panel='strategy'][hidden] {
