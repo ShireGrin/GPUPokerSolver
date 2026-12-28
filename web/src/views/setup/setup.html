@@ -2,36 +2,40 @@
   <header class="setup-header">
     <div class="setup-header__title">
       <h1>Setup &amp; Solve</h1>
-      <p>Configure the board, ranges, sizing, and engine, then build, estimate VRAM, and launch the solve.</p>
+      <p>Board, ranges, sizing, engine → build, estimate VRAM, and launch the solve.</p>
+    </div>
+    <div class="setup-header__chips">
+      <span class="setup-chip">3–5 cards · Flop → River</span>
+      <span class="setup-chip">Single-screen workbench</span>
     </div>
   </header>
 
   <div class="setup-grid">
+    <!-- Column 1: Board + inline preselected runout + ranges -->
     <div class="setup-column setup-column--left">
       <section class="setup-card setup-card--board">
         <div class="setup-card__head">
           <h2>Board</h2>
           <span class="setup-chip" data-board-summary>No board</span>
         </div>
-        <p class="setup-muted" style="margin: 0 0 8px; font-size: 12px;">3 cards = full Flop → Turn → River tree · 4 = Turn · 5 = River · Click a filled slot to clear it.</p>
+        <p class="setup-muted setup-hint">3 cards = full Flop → Turn → River tree · 4 = Turn · 5 = River · Click a filled slot to clear it.</p>
         <div class="setup-board-host" data-board-host></div>
-      </section>
 
-      <section class="setup-card setup-card--runout">
-        <div class="setup-card__head">
-          <h2>Preselected Runout</h2>
-          <span class="setup-chip" data-runout-summary>Auto</span>
-        </div>
-        <p class="setup-muted" style="margin: 0 0 8px; font-size: 12px;">Optional actual Turn / River cards. Leave blank to keep the solver tree generic; pre-highlights the real runout in Strategy &amp; Lock.</p>
-        <div class="setup-fields">
-          <label class="setup-field">
-            <span>Preselected Turn</span>
-            <input class="input" type="text" data-field="preselectedTurn" placeholder="e.g. As" maxlength="2" autocomplete="off" />
-          </label>
-          <label class="setup-field">
-            <span>Preselected River</span>
-            <input class="input" type="text" data-field="preselectedRiver" placeholder="e.g. Kd" maxlength="2" autocomplete="off" />
-          </label>
+        <div class="setup-runout-strip" aria-label="Preselected runout">
+          <div class="setup-runout-strip__title">
+            <strong>Preselected Runout</strong>
+            <span class="setup-chip" data-runout-summary>Auto</span>
+          </div>
+          <div class="setup-runout-strip__fields">
+            <label class="setup-field">
+              <span>Turn</span>
+              <input class="input" type="text" data-field="preselectedTurn" placeholder="e.g. As" maxlength="2" autocomplete="off" />
+            </label>
+            <label class="setup-field">
+              <span>River</span>
+              <input class="input" type="text" data-field="preselectedRiver" placeholder="e.g. Kd" maxlength="2" autocomplete="off" />
+            </label>
+          </div>
         </div>
       </section>
 
@@ -46,7 +50,7 @@
                 <span class="range-card__role">OOP</span>
                 <strong class="range-card__combos" data-range-combos="oop">0 combos</strong>
               </div>
-              <button type="button" class="btn btn--ghost" data-edit-range="oop">Edit</button>
+              <button type="button" class="btn btn--ghost btn--small" data-edit-range="oop">Edit</button>
             </div>
             <p class="range-card__text" data-range-text="oop">Empty range</p>
           </article>
@@ -56,10 +60,78 @@
                 <span class="range-card__role">IP</span>
                 <strong class="range-card__combos" data-range-combos="ip">0 combos</strong>
               </div>
-              <button type="button" class="btn btn--ghost" data-edit-range="ip">Edit</button>
+              <button type="button" class="btn btn--ghost btn--small" data-edit-range="ip">Edit</button>
             </div>
             <p class="range-card__text" data-range-text="ip">Empty range</p>
           </article>
+        </div>
+      </section>
+    </div>
+
+    <!-- Column 2: Compact tabular sizing matrix + spot -->
+    <div class="setup-column setup-column--center">
+      <section class="setup-card setup-card--sizing">
+        <div class="setup-card__head">
+          <h2>Bet / Raise / Donk Sizes</h2>
+          <div class="sizing-head__actions">
+            <button type="button" class="btn btn--ghost btn--small" data-copy-ip-oop>Copy IP → OOP</button>
+            <span class="setup-chip" data-sizing-summary>Flop · Turn · River</span>
+          </div>
+        </div>
+
+        <div class="sizing-table" role="table" aria-label="Bet, raise, and donk sizing per street">
+          <div class="sizing-table__head" role="row">
+            <span role="columnheader">Street</span>
+            <span role="columnheader">Quick</span>
+            <span role="columnheader">OOP Bet</span>
+            <span role="columnheader">IP Bet</span>
+            <span role="columnheader">OOP Raise</span>
+            <span role="columnheader">IP Raise</span>
+            <span role="columnheader">OOP Donk</span>
+            <span role="columnheader">All-in</span>
+          </div>
+
+          <div class="sizing-street" data-street="flop" role="row">
+            <div class="sizing-street__head"><strong>Flop</strong></div>
+            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="flop" placeholder="33, 75, 125" /></label>
+            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="flop:oop:bet" placeholder="33, 75" /></label>
+            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="flop:ip:bet" placeholder="33, 75" /></label>
+            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="flop:oop:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="flop:ip:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="flop:oop:donk" placeholder="33, 75" /></label>
+            <div class="sizing-allin-row">
+              <label class="sizing-allin"><span>OOP</span><input type="checkbox" data-allin="flop:oop" aria-label="Flop OOP All-in" /></label>
+              <label class="sizing-allin"><span>IP</span><input type="checkbox" data-allin="flop:ip" aria-label="Flop IP All-in" /></label>
+            </div>
+          </div>
+
+          <div class="sizing-street" data-street="turn" role="row">
+            <div class="sizing-street__head"><strong>Turn</strong></div>
+            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="turn" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="turn:oop:bet" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="turn:ip:bet" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="turn:oop:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="turn:ip:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="turn:oop:donk" placeholder="33, 75" /></label>
+            <div class="sizing-allin-row">
+              <label class="sizing-allin"><span>OOP</span><input type="checkbox" data-allin="turn:oop" aria-label="Turn OOP All-in" /></label>
+              <label class="sizing-allin"><span>IP</span><input type="checkbox" data-allin="turn:ip" aria-label="Turn IP All-in" /></label>
+            </div>
+          </div>
+
+          <div class="sizing-street" data-street="river" role="row">
+            <div class="sizing-street__head"><strong>River</strong></div>
+            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="river" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="river:oop:bet" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="river:ip:bet" placeholder="50, 100" /></label>
+            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="river:oop:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="river:ip:raise" placeholder="75, 125" /></label>
+            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="river:oop:donk" placeholder="33, 75" /></label>
+            <div class="sizing-allin-row">
+              <label class="sizing-allin"><span>OOP</span><input type="checkbox" data-allin="river:oop" aria-label="River OOP All-in" /></label>
+              <label class="sizing-allin"><span>IP</span><input type="checkbox" data-allin="river:ip" aria-label="River IP All-in" /></label>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -67,7 +139,7 @@
         <div class="setup-card__head">
           <h2>Spot</h2>
         </div>
-        <div class="setup-fields">
+        <div class="setup-fields setup-fields--spot">
           <label class="setup-field">
             <span>Pot</span>
             <input class="input" type="number" min="0" step="0.1" data-field="pot" />
@@ -88,71 +160,8 @@
       </section>
     </div>
 
+    <!-- Column 3: Engine, workflow actions, VRAM, progress, and tabbed log/saved -->
     <div class="setup-column setup-column--right">
-      <section class="setup-card setup-card--sizing">
-        <div class="setup-card__head">
-          <h2>Bet / Raise / Donk Sizes</h2>
-          <div class="sizing-head__actions">
-            <button type="button" class="btn btn--ghost btn--small" data-copy-ip-oop>Copy IP → OOP</button>
-            <span class="setup-chip" data-sizing-summary>Flop · Turn · River</span>
-          </div>
-        </div>
-
-        <div class="sizing-street" data-street="flop">
-          <div class="sizing-street__head"><strong>Flop</strong></div>
-          <div class="sizing-row">
-            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="flop" placeholder="33, 75, 125" /></label>
-            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="flop:oop:bet" placeholder="33, 75" /></label>
-            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="flop:ip:bet" placeholder="33, 75" /></label>
-          </div>
-          <div class="sizing-row">
-            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="flop:oop:raise" placeholder="75, 125" /></label>
-            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="flop:ip:raise" placeholder="75, 125" /></label>
-            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="flop:oop:donk" placeholder="33, 75" /></label>
-          </div>
-          <div class="sizing-allin-row">
-            <label class="sizing-allin"><span>OOP All-in</span><input type="checkbox" data-allin="flop:oop" /></label>
-            <label class="sizing-allin"><span>IP All-in</span><input type="checkbox" data-allin="flop:ip" /></label>
-          </div>
-        </div>
-
-        <div class="sizing-street" data-street="turn">
-          <div class="sizing-street__head"><strong>Turn</strong></div>
-          <div class="sizing-row">
-            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="turn" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="turn:oop:bet" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="turn:ip:bet" placeholder="50, 100" /></label>
-          </div>
-          <div class="sizing-row">
-            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="turn:oop:raise" placeholder="75, 125" /></label>
-            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="turn:ip:raise" placeholder="75, 125" /></label>
-            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="turn:oop:donk" placeholder="33, 75" /></label>
-          </div>
-          <div class="sizing-allin-row">
-            <label class="sizing-allin"><span>OOP All-in</span><input type="checkbox" data-allin="turn:oop" /></label>
-            <label class="sizing-allin"><span>IP All-in</span><input type="checkbox" data-allin="turn:ip" /></label>
-          </div>
-        </div>
-
-        <div class="sizing-street" data-street="river">
-          <div class="sizing-street__head"><strong>River</strong></div>
-          <div class="sizing-row">
-            <label class="sizing-input"><span>Quick</span><input class="input" type="text" data-quick="river" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>OOP Bet</span><input class="input" type="text" data-size="river:oop:bet" placeholder="50, 100" /></label>
-            <label class="sizing-input"><span>IP Bet</span><input class="input" type="text" data-size="river:ip:bet" placeholder="50, 100" /></label>
-          </div>
-          <div class="sizing-row">
-            <label class="sizing-input"><span>OOP Raise</span><input class="input" type="text" data-size="river:oop:raise" placeholder="75, 125" /></label>
-            <label class="sizing-input"><span>IP Raise</span><input class="input" type="text" data-size="river:ip:raise" placeholder="75, 125" /></label>
-            <label class="sizing-input"><span>OOP Donk</span><input class="input" type="text" data-size="river:oop:donk" placeholder="33, 75" /></label>
-          </div>
-          <div class="sizing-allin-row">
-            <label class="sizing-allin"><span>OOP All-in</span><input type="checkbox" data-allin="river:oop" /></label>
-            <label class="sizing-allin"><span>IP All-in</span><input type="checkbox" data-allin="river:ip" /></label>
-          </div>
-        </div>
-      </section>
-
       <section class="setup-card setup-card--engine">
         <div class="setup-card__head">
           <h2>Engine &amp; Precision</h2>
@@ -217,43 +226,43 @@
         <div class="setup-error" data-action-error role="alert" hidden></div>
       </section>
 
-      <section class="setup-card setup-card--vram" data-vram-card>
-        <div class="setup-card__head">
-          <h2>VRAM Fit</h2>
-          <span class="setup-chip" data-vram-badge>Not estimated</span>
-        </div>
-        <div class="vram-body" data-vram-body>
-          <p class="setup-muted">Estimate VRAM after building the tree.</p>
-        </div>
-      </section>
+      <div class="setup-status-pair">
+        <section class="setup-card setup-card--vram" data-vram-card>
+          <div class="setup-card__head">
+            <h2>VRAM Fit</h2>
+            <span class="setup-chip" data-vram-badge>Not estimated</span>
+          </div>
+          <div class="vram-body" data-vram-body>
+            <p class="setup-muted">Estimate VRAM after building the tree.</p>
+          </div>
+        </section>
 
-      <section class="setup-card setup-card--progress" data-progress-card>
-        <div class="setup-card__head">
-          <h2>Solve Progress</h2>
-          <span class="setup-chip" data-progress-state>Idle</span>
-        </div>
-        <div class="progress-body" data-progress-body>
-          <div class="progress-bar"><div class="progress-bar__fill" data-progress-fill></div></div>
-          <p class="setup-muted" data-progress-text>No active solve.</p>
-        </div>
-        <div class="progress-actions">
-          <button type="button" class="btn" data-action="save-solve" disabled>Save Solve</button>
-          <button type="button" class="btn btn--primary" data-explore-strategy disabled>Explore Strategy →</button>
-        </div>
-      </section>
+        <section class="setup-card setup-card--progress" data-progress-card>
+          <div class="setup-card__head">
+            <h2>Solve Progress</h2>
+            <span class="setup-chip" data-progress-state>Idle</span>
+          </div>
+          <div class="progress-body" data-progress-body>
+            <div class="progress-bar"><div class="progress-bar__fill" data-progress-fill></div></div>
+            <p class="setup-muted" data-progress-text>No active solve.</p>
+          </div>
+          <div class="progress-actions">
+            <button type="button" class="btn btn--small" data-action="save-solve" disabled>Save Solve</button>
+            <button type="button" class="btn btn--primary btn--small" data-explore-strategy disabled>Explore Strategy →</button>
+          </div>
+        </section>
+      </div>
 
       <section class="setup-card setup-card--log">
         <div class="setup-card__head">
-          <h2>Solver Log</h2>
+          <h2>Solver Log &amp; Saved Solves</h2>
         </div>
-        <div class="setup-log-host" data-solver-log-host></div>
-      </section>
-
-      <section class="setup-card setup-card--saved">
-        <div class="setup-card__head">
-          <h2>Saved Solves</h2>
+        <div class="setup-mini-tabs" role="tablist" aria-label="Solver log and saved solves">
+          <button type="button" class="setup-mini-tab is-active" role="tab" aria-selected="true" data-setup-tab="log">Solver Log</button>
+          <button type="button" class="setup-mini-tab" role="tab" aria-selected="false" data-setup-tab="saved">Saved Solves</button>
         </div>
-        <div class="setup-saved-host" data-saved-solves-host></div>
+        <div class="setup-log-host setup-tab-panel" data-solver-log-host data-setup-panel="log"></div>
+        <div class="setup-saved-host setup-tab-panel" data-saved-solves-host data-setup-panel="saved" hidden></div>
       </section>
     </div>
   </div>
