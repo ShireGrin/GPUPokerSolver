@@ -155,6 +155,137 @@ export interface SavedSolvesResponse {
   error?: string;
 }
 
+export interface MdaCluster {
+  id_cluster: number;
+  cluster_name: string;
+  vpip_mean: number;
+  pfr_mean: number;
+  threebet_mean: number;
+  af_mean: number;
+  wtsd_mean: number;
+}
+
+export interface MdaScenario {
+  id_scenario: number;
+  name: string;
+  description: string;
+  frequency: number;
+  typical_pot_bb: number;
+  parent_scenario_id: number | null;
+}
+
+export interface MdaPosition {
+  id_position: number;
+  name: string;
+  seat_order: number;
+}
+
+export interface MdaStackCluster {
+  id_stack_cluster: number;
+  cluster_name: string;
+  bb_min: number;
+  bb_max: number;
+}
+
+export interface MdaFiltersResponse {
+  clusters: MdaCluster[];
+  scenarios: MdaScenario[];
+  positions: MdaPosition[];
+  stack_clusters: MdaStackCluster[];
+}
+
+export interface MdaHand {
+  weight: number;
+  count: number;
+}
+
+export interface MdaRangeResponse {
+  range_text: string;
+  hands: Record<string, MdaHand>;
+  total_hands: number;
+  rows_matched: number;
+  editable: boolean;
+}
+
+export interface MdaRangeSaveResponse {
+  status: string;
+  cluster_id: number;
+  scenario_id: number;
+  position_id: number;
+  stack_id: number;
+  range_text: string;
+}
+
+export interface StatsFilterParams {
+  player?: string;
+  db?: string;
+  position?: string;
+  min_stack_bb?: number;
+  max_stack_bb?: number;
+  min_buyin?: number;
+  max_buyin?: number;
+  date_from?: string;
+  date_to?: string;
+  tourney_id?: number;
+}
+
+export interface StatsOverall {
+  hands: number;
+  vpip_pct: number;
+  pfr_pct: number;
+  threebet_pct: number;
+  net_bb: number;
+  ev_bb: number;
+  bb_per_100: number;
+  ev_bb_per_100: number;
+  gto_decisions: number;
+  total_ev_loss: number;
+}
+
+export interface StatsPositionBreakdown {
+  position: string;
+  hands: number;
+  vpip_pct: number;
+  pfr_pct: number;
+  net_bb: number;
+  ev_bb: number;
+}
+
+export interface StatsStackBreakdown {
+  bucket: string;
+  hands: number;
+  vpip_pct: number;
+  pfr_pct: number;
+  net_bb: number;
+  ev_bb: number;
+}
+
+export interface StatsSummaryResponse {
+  overall: StatsOverall;
+  by_position: StatsPositionBreakdown[];
+  by_stack: StatsStackBreakdown[];
+}
+
+export interface StatsHand {
+  dealt: number;
+  played: number;
+  freq: number;
+  net_bb: number;
+  ev_bb: number;
+  bb_per_100: number;
+  ev_bb_per_100: number;
+}
+
+export interface StatsRangesResponse {
+  hands: Record<string, StatsHand>;
+  total_dealt: number;
+  total_played: number;
+  vpip_pct: number;
+  range_text: string;
+}
+
+export type StatsRangeAction = 'all' | 'vpip' | 'pfr' | 'rfi' | 'call' | 'limp';
+
 export class CompanionApiError extends Error {
   readonly status: number;
   readonly statusText: string;
@@ -174,7 +305,7 @@ export interface CompanionClientOptions {
   fetchImpl?: typeof fetch;
 }
 
-function buildQuery(params: Record<string, string | number | undefined | null>): string {
+function buildQuery(params: Record<string, string | number | boolean | undefined | null>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === '') {
@@ -197,7 +328,7 @@ export class CompanionClient {
 
   private async request<T>(
     path: string,
-    options: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {},
+    options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown } = {},
   ): Promise<T> {
     const init: RequestInit = {
       method: options.method ?? 'GET',
@@ -297,5 +428,71 @@ export class CompanionClient {
 
   deleteSolve(idSolve: number): Promise<unknown> {
     return this.request<unknown>(`/solves/${idSolve}`, { method: 'DELETE' });
+  }
+
+  getMdaFilters(): Promise<MdaFiltersResponse> {
+    return this.request<MdaFiltersResponse>('/mda/filters');
+  }
+
+  getMdaRange(params: {
+    cluster_id?: number;
+    scenario_id?: number;
+    position_id?: number;
+    stack_id?: number;
+    clean?: boolean;
+  } = {}): Promise<MdaRangeResponse> {
+    const query = buildQuery({
+      cluster_id: params.cluster_id,
+      scenario_id: params.scenario_id,
+      position_id: params.position_id,
+      stack_id: params.stack_id,
+      clean: params.clean,
+    });
+    return this.request<MdaRangeResponse>(`/mda/range${query}`);
+  }
+
+  saveMdaRange(payload: {
+    cluster_id: number;
+    scenario_id: number;
+    position_id: number;
+    stack_id: number;
+    range_text: string;
+  }): Promise<MdaRangeSaveResponse> {
+    return this.request<MdaRangeSaveResponse>('/mda/range', { method: 'PUT', body: payload });
+  }
+
+  getStatsSummary(params: StatsFilterParams = {}): Promise<StatsSummaryResponse> {
+    const query = buildQuery({
+      player: params.player,
+      db: params.db,
+      position: params.position,
+      min_stack_bb: params.min_stack_bb,
+      max_stack_bb: params.max_stack_bb,
+      min_buyin: params.min_buyin,
+      max_buyin: params.max_buyin,
+      date_from: params.date_from,
+      date_to: params.date_to,
+      tourney_id: params.tourney_id,
+    });
+    return this.request<StatsSummaryResponse>(`/stats/summary${query}`);
+  }
+
+  getStatsRanges(
+    params: StatsFilterParams & { action?: StatsRangeAction } = {},
+  ): Promise<StatsRangesResponse> {
+    const query = buildQuery({
+      player: params.player,
+      db: params.db,
+      position: params.position,
+      min_stack_bb: params.min_stack_bb,
+      max_stack_bb: params.max_stack_bb,
+      min_buyin: params.min_buyin,
+      max_buyin: params.max_buyin,
+      date_from: params.date_from,
+      date_to: params.date_to,
+      tourney_id: params.tourney_id,
+      action: params.action,
+    });
+    return this.request<StatsRangesResponse>(`/stats/ranges${query}`);
   }
 }
