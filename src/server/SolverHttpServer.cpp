@@ -667,7 +667,10 @@ void SolverHttpServer::handleHealth(int client_fd) {
         payload["has_tree"] = has_tree_;
         payload["has_solver"] = static_cast<bool>(solver_);
         payload["job_id"] = job_id_;
-        payload["elapsed_ms"] = elapsed_ms_;
+        payload["elapsed_ms"] = (state_ == State::Solving)
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - solve_started_at_).count()
+            : elapsed_ms_;
         if (has_tree_) {
             payload["board"] = tree_board_;
             payload["round"] = tree_round_;
@@ -726,6 +729,7 @@ void SolverHttpServer::handleGpuStatus(int client_fd) {
         if (hip_get_device_mem_info(i, &free_bytes, &total_bytes)) {
             device["vram_free_gb"] = bytesToGb(free_bytes);
             device["vram_total_gb"] = bytesToGb(total_bytes);
+            device["vram_used_gb"] = bytesToGb(total_bytes >= free_bytes ? (total_bytes - free_bytes) : 0);
         }
         payload["devices"].push_back(device);
     }
@@ -939,6 +943,7 @@ void SolverHttpServer::handleTreeBuild(const HttpRequest& request, int client_fd
             solver_.reset();
         }
         has_tree_ = false;
+        locked_strategies_.clear();
     }
 
     auto started = std::chrono::steady_clock::now();
@@ -1433,6 +1438,7 @@ void SolverHttpServer::handleSolveStart(const HttpRequest& request, int client_f
         }
         stopSolverThreadLocked();
         setStateLocked(State::Solving);
+        solve_started_at_ = std::chrono::steady_clock::now();
         elapsed_ms_ = 0;
         last_session_error_.clear();
         last_max_iterations_ = iterations;
@@ -1488,7 +1494,10 @@ void SolverHttpServer::handleSolveStatus(int client_fd) {
         std::lock_guard<std::mutex> guard(mutex_);
         payload["state"] = stateName(state_);
         payload["job_id"] = job_id_;
-        payload["elapsed_ms"] = elapsed_ms_;
+        payload["elapsed_ms"] = (state_ == State::Solving)
+            ? std::chrono::duration_cast<std::chrono::milliseconds>(
+                  std::chrono::steady_clock::now() - solve_started_at_).count()
+            : elapsed_ms_;
         payload["error"] = last_session_error_;
         int iteration = 0;
         int max_iterations = 0;
@@ -1572,18 +1581,26 @@ void SolverHttpServer::handleSolveNode(const HttpRequest& request, int client_fd
 
     std::shared_ptr<GameTree> tree;
     std::shared_ptr<Solver> solver;
+    State state_snapshot = State::Idle;
+    std::string tree_range_oop_snapshot;
+    std::string tree_range_ip_snapshot;
+    std::string tree_board_snapshot;
+    int tree_round_snapshot = 0;
+    std::unordered_map<std::string, NodeLockState> locks_snapshot;
     {
         std::lock_guard<std::mutex> guard(mutex_);
-        if (state_ == State::Solving) {
-            writeJsonError(client_fd, 409, "solver is running; stop it before querying nodes");
-            return;
-        }
         if (!solver_ || !has_tree_) {
             writeJsonError(client_fd, 400, "no tree built yet; call /tree/build first");
             return;
         }
+        state_snapshot = state_;
         tree = solver_->get_game_tree();
         solver = solver_->get_solver();
+        tree_range_oop_snapshot = tree_range_oop_;
+        tree_range_ip_snapshot = tree_range_ip_;
+        tree_board_snapshot = tree_board_;
+        tree_round_snapshot = tree_round_;
+        locks_snapshot = locked_strategies_;
     }
 
     if (!tree) {
@@ -1642,12 +1659,15 @@ void SolverHttpServer::handleSolveNode(const HttpRequest& request, int client_fd
         }
         response["actions"] = actions_json;
 
-        bool solved = false;
-        {
-            std::lock_guard<std::mutex> guard(mutex_);
-            solved = (state_ == State::Solved);
+        bool solved = (state_snapshot == State::Solved);
+        bool solving = (state_snapshot == State::Solving);
+        int live_iteration = 0;
+        if (solving && solver) {
+            std::lock_guard<std::mutex> tree_guard(solver->cpu_tree_mutex_);
+            live_iteration = solver->last_iteration;
         }
-        if (solved && solver) {
+        bool has_live_data = solver && ((solved) || (solving && live_iteration > 0));
+        if (has_live_data) {
             try {
                 auto combos = action_node->player_privates;
                 json combos_json = json::array();
@@ -1657,8 +1677,118 @@ void SolverHttpServer::handleSolveNode(const HttpRequest& request, int client_fd
                     }
                 }
                 response["combos"] = combos_json;
+                if (solving) {
+                    response["is_solving"] = true;
+                    response["iteration"] = live_iteration;
+                }
                 response["strategy"] = solver->get_strategy(action_node, deal_cards);
                 response["evs"] = solver->get_evs(action_node, deal_cards);
+            } catch (const std::exception& exc) {
+                response["strategy_error"] = exc.what();
+            }
+        } else {
+            // Pre-solve browsing (State::Idle, or State::Solving before the first
+            // iteration completes): expand the acting player's range against the
+            // board to enumerate combos and emit a uniform strategy tensor.
+            if (solving) {
+                response["is_solving"] = true;
+                response["iteration"] = 0;
+            }
+            response["is_presolve"] = true;
+            try {
+                int player = action_node->getPlayer();
+                std::string range_str = (player == 1) ? tree_range_oop_snapshot : tree_range_ip_snapshot;
+                std::vector<int> board_ints;
+                if (!tree_board_snapshot.empty()) {
+                    for (const auto& c : splitCommaTrim(tree_board_snapshot)) {
+                        if (c.empty()) continue;
+                        board_ints.push_back(Card::strCard2int(c));
+                    }
+                }
+                std::vector<PrivateCards> combos;
+                if (!range_str.empty()) {
+                    combos = PrivateRangeConverter::rangeStr2Cards(range_str, board_ints);
+                }
+                // Mirror PCfrSolver::get_strategy: take only the trailing runout
+                // cards expected at this node and mask combos intersecting them.
+                int expected = GameTreeNode::gameRound2int(node->getRound()) - tree_round_snapshot;
+                if (expected < 0) expected = 0;
+                std::vector<Card> expected_deal_cards;
+                if ((int)deal_cards.size() > expected) {
+                    expected_deal_cards.assign(deal_cards.end() - expected, deal_cards.end());
+                } else {
+                    expected_deal_cards = deal_cards;
+                }
+                uint64_t blocked_cards_long = 0;
+                for (auto& card : expected_deal_cards) {
+                    blocked_cards_long |= Card::boardInt2long(Card::strCard2int(card.getCard()));
+                }
+                json combos_json = json::array();
+                for (const auto& pc : combos) {
+                    combos_json.push_back(pc.toString());
+                }
+                response["combos"] = combos_json;
+
+                size_t action_count = actions.size();
+                size_t combo_count = combos.size();
+                // strategy layout: 52 x 52 x action_count
+                const size_t kRank = 52;
+                std::vector<float> tensor(kRank * kRank * action_count, 0.0f);
+                auto flatIndex = [&](size_t c1, size_t c2, size_t a) -> size_t {
+                    return (c1 * kRank + c2) * action_count + a;
+                };
+                float uniform = action_count > 0 ? (1.0f / static_cast<float>(action_count)) : 0.0f;
+                for (const auto& pc : combos) {
+                    int c1 = pc.card1;
+                    int c2 = pc.card2;
+                    if (c1 < 0 || c1 >= static_cast<int>(kRank) || c2 < 0 || c2 >= static_cast<int>(kRank)) continue;
+                    uint64_t combo_long = Card::boardInt2long(c1) | Card::boardInt2long(c2);
+                    if (blocked_cards_long != 0 && (combo_long & blocked_cards_long) != 0) continue;
+                    for (size_t a = 0; a < action_count; ++a) {
+                        tensor[flatIndex(static_cast<size_t>(c1), static_cast<size_t>(c2), a)] = uniform;
+                    }
+                }
+                // Overlay any matching lock for normalized node id + "#" + deal_index.
+                int deal_index = 0;
+                auto lock_it = locks_snapshot.find(node->getNodeId() + "#" + std::to_string(deal_index));
+                if (lock_it != locks_snapshot.end()) {
+                    const NodeLockState& lock_state = lock_it->second;
+                    if (action_count > 0 && combo_count > 0 &&
+                        lock_state.strategy.size() == action_count * combo_count) {
+                        for (size_t ci = 0; ci < combo_count; ++ci) {
+                            bool active = true;
+                            if (ci < lock_state.mask.size()) active = lock_state.mask[ci];
+                            if (!active) continue;
+                            const auto& pc = combos[ci];
+                            int c1 = pc.card1;
+                            int c2 = pc.card2;
+                            if (c1 < 0 || c1 >= static_cast<int>(kRank) || c2 < 0 || c2 >= static_cast<int>(kRank)) continue;
+                            for (size_t a = 0; a < action_count; ++a) {
+                                tensor[flatIndex(static_cast<size_t>(c1), static_cast<size_t>(c2), a)] =
+                                    lock_state.strategy[a * combo_count + ci];
+                            }
+                        }
+                        response["is_locked"] = true;
+                        for (auto& act : response["actions"]) {
+                            if (act.is_object()) act["is_locked"] = true;
+                        }
+                    }
+                }
+                // Emit as 52 x 52 x action_count to match the live strategy layout.
+                json tensor_json = json::array();
+                for (size_t c1 = 0; c1 < kRank; ++c1) {
+                    json row = json::array();
+                    for (size_t c2 = 0; c2 < kRank; ++c2) {
+                        json cell = json::array();
+                        for (size_t a = 0; a < action_count; ++a) {
+                            cell.push_back(tensor[flatIndex(c1, c2, a)]);
+                        }
+                        row.push_back(std::move(cell));
+                    }
+                    tensor_json.push_back(std::move(row));
+                }
+                response["strategy"] = tensor_json;
+                response["strategy_shape"] = json::array({52, 52, static_cast<int>(action_count)});
             } catch (const std::exception& exc) {
                 response["strategy_error"] = exc.what();
             }
@@ -1744,6 +1874,32 @@ void SolverHttpServer::handleSolveLock(const HttpRequest& request, int client_fd
                         }
                     }
                 }
+                if (!found_node && action_count > 0) {
+                    // Pre-solve: player_privates is not yet populated, so derive the
+                    // combo count from the acting player's range against the board.
+                    int player = 1;
+                    if (solver_) {
+                        auto tree = solver_->get_game_tree();
+                        if (tree) {
+                            auto node = (node_id == "root") ? tree->getRoot() : tree->findNodeById(node_id);
+                            if (node && node->getType() == GameTreeNode::GameTreeNodeType::ACTION) {
+                                player = std::static_pointer_cast<ActionNode>(node)->getPlayer();
+                            }
+                        }
+                    }
+                    std::vector<int> board_ints;
+                    for (const auto& c : splitCommaTrim(tree_board_)) {
+                        if (c.empty()) continue;
+                        try { board_ints.push_back(Card::strCard2int(c)); } catch (...) {}
+                    }
+                    const std::string& range_str = (player == 1) ? tree_range_oop_ : tree_range_ip_;
+                    if (!range_str.empty()) {
+                        try {
+                            combo_count = PrivateRangeConverter::rangeStr2Cards(range_str, board_ints).size();
+                            found_node = true;
+                        } catch (...) {}
+                    }
+                }
                 if (found_node) {
                     if (action_count == 0 || state.strategy.size() % action_count != 0) {
                         writeJsonError(client_fd, 400, "'strategy' length must be action_count * range_size");
@@ -1759,7 +1915,18 @@ void SolverHttpServer::handleSolveLock(const HttpRequest& request, int client_fd
                     return;
                 }
             }
-            locked_strategies_[node_id + "#" + std::to_string(deal_index)] = state;
+            std::string normalized_node_id = node_id;
+            if (node_id == "root") {
+                normalized_node_id = "ROOT";
+                if (solver_) {
+                    auto tree = solver_->get_game_tree();
+                    if (tree) {
+                        auto root = tree->getRoot();
+                        if (root) normalized_node_id = root->getNodeId();
+                    }
+                }
+            }
+            locked_strategies_[normalized_node_id + "#" + std::to_string(deal_index)] = state;
             active_locks = static_cast<int>(locked_strategies_.size());
         }
     }
@@ -1793,7 +1960,7 @@ void SolverHttpServer::reapplyLockedStrategies(PokerSolver& ps, int use_halffloa
         } catch (...) {
             continue;
         }
-        auto node = tree->findNodeById(id);
+        auto node = (id == "root") ? tree->getRoot() : tree->findNodeById(id);
         if (!node || node->getType() != GameTreeNode::GameTreeNodeType::ACTION) continue;
         auto action_node = std::static_pointer_cast<ActionNode>(node);
         auto trainable = action_node->getTrainable(deal_index, true, use_halffloats);

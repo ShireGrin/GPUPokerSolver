@@ -15,6 +15,7 @@
 #define GPUPOKERSOLVER_SOLVERHTTPSERVER_H
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -138,6 +139,7 @@ private:
     std::string job_id_;
     std::string last_session_error_;
     long long elapsed_ms_ = 0;
+    std::chrono::steady_clock::time_point solve_started_at_{};
 
     // Last built tree metadata, retained for /tree/estimate reuse.
     bool has_tree_ = false;

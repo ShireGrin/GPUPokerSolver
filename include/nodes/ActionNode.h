@@ -24,7 +24,7 @@ public:
     int getTrainableIndex(shared_ptr<Trainable> trainable);
     const vector<shared_ptr<Trainable>>& getTrainables() const { return trainables; }
     void setTrainable(vector<shared_ptr<Trainable>> trainable,vector<PrivateCards>* player_privates);
-    vector<PrivateCards>* player_privates;
+    vector<PrivateCards>* player_privates = nullptr;
 
 private:
     GameTreeNodeType getType() override;
