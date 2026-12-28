@@ -437,6 +437,19 @@ def get_stats_ranges(
         if cached is not None:
             return {**cached, "cached": True}
 
+    if action == "all":
+        net_expr = f"SUM(COALESCE(thps.amt_won, 0) / {_BB_COL})"
+        ev_expr = f"SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL})"
+    else:
+        # Scope Net/EV BB to hands where Hero actually took the selected action
+        # (so folded-ante hands like unplayed 96o don't pollute VPIP/PFR/RFI EV).
+        net_expr = (
+            f"SUM(CASE WHEN {act_cond} THEN COALESCE(thps.amt_won, 0) / {_BB_COL} ELSE 0 END)"
+        )
+        ev_expr = (
+            f"SUM(CASE WHEN {act_cond} THEN COALESCE(thps.amt_expected_won, 0) / {_BB_COL} ELSE 0 END)"
+        )
+
     try:
         with pt4_connection(db) as conn:
             cur = conn.cursor()
@@ -444,8 +457,8 @@ def get_stats_ranges(
                 f"SELECT hc.hole_cards, "
                 f"COUNT(*), "
                 f"SUM(CASE WHEN {act_cond} THEN 1 ELSE 0 END), "
-                f"SUM(COALESCE(thps.amt_won, 0) / {_BB_COL}), "
-                f"SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) "
+                f"{net_expr}, "
+                f"{ev_expr} "
                 + _BASE_FROM
                 + "JOIN lookup_hole_cards hc "
                 + "ON hc.id_holecard = thps.id_holecard AND hc.id_gametype = thps.id_gametype "
@@ -480,14 +493,15 @@ def get_stats_ranges(
         freq = round(played / dealt, 4) if dealt else 0.0
         net_bb = v["net_bb"]
         ev_bb = v["ev_bb"]
+        denom = dealt if action == "all" else played
         hands[code] = {
             "dealt": dealt,
             "played": played,
             "freq": freq,
             "net_bb": round(net_bb, 2),
             "ev_bb": round(ev_bb, 2),
-            "bb_per_100": round((net_bb / dealt) * 100.0, 2) if dealt else 0.0,
-            "ev_bb_per_100": round((ev_bb / dealt) * 100.0, 2) if dealt else 0.0,
+            "bb_per_100": round((net_bb / denom) * 100.0, 2) if denom else 0.0,
+            "ev_bb_per_100": round((ev_bb / denom) * 100.0, 2) if denom else 0.0,
         }
 
     range_parts = [
