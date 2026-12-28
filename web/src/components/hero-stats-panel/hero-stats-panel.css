@@ -62,6 +62,14 @@
   max-width: 200px;
 }
 
+.hero-stats__field--date {
+  flex: 0 0 132px;
+}
+
+.hero-stats__field--auto {
+  flex: 0 0 auto;
+}
+
 .hero-stats__field .input {
   height: 28px;
   padding: 0 7px;
@@ -144,11 +152,11 @@
   color: var(--danger);
 }
 
-/* KPI cards — compact grid inside the right sidebar */
+/* KPI cards — single balanced row inside the right pane */
 .hero-stats__kpis {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 8px;
 }
 
 .hero-stats__kpi {
@@ -243,26 +251,32 @@
   padding: var(--space-3);
 }
 
-/* Side-by-side workspace: square 13x13 matrix on left + compact KPI/Position/Stack sidebar on right. */
+/* Side-by-side workspace: square 13x13 matrix on left + full-width KPI row & side-by-side Position/Stack tables on right. */
 .hero-stats__workspace {
   display: grid;
-  grid-template-columns: minmax(520px, 650px) minmax(420px, 560px);
+  grid-template-columns: minmax(520px, 660px) minmax(0, 1fr);
   gap: 14px;
   align-items: start;
-  justify-content: start;
 }
 
 .hero-stats__sidebar {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
 .hero-stats__workspace .hero-stats__breakdowns {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+@media (max-width: 1520px) {
+  .hero-stats__workspace .hero-stats__breakdowns {
+    grid-template-columns: 1fr;
+  }
 }
 
 .hero-stats__table-card {
