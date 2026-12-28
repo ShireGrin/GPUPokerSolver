@@ -404,6 +404,57 @@
   color: var(--explorer-muted);
 }
 
+.explorer-state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid var(--explorer-border);
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  background: rgba(148, 163, 184, 0.15);
+  color: var(--explorer-muted);
+}
+
+.explorer-state-pill::before {
+  content: '';
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.85;
+}
+
+.explorer-state-pill[data-state='solving'] {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--explorer-accent);
+}
+
+.explorer-state-pill[data-state='solving']::before {
+  animation: explorer-pill-pulse 1.2s ease-in-out infinite;
+}
+
+.explorer-state-pill[data-state='solved'] {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.explorer-state-pill[data-state='error'] {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+@keyframes explorer-pill-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
 .explorer-heatmap-host,
 .explorer-lock-host {
   min-width: 0;

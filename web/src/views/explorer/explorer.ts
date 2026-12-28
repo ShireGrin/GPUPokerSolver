@@ -26,7 +26,7 @@ import {
   tryParseCard,
   type Card,
 } from '../../lib/cards';
-import { sharedSolverTelemetry } from '../../lib/useSolverTelemetry';
+import { sharedSolverTelemetry, type SolverTelemetrySnapshot } from '../../lib/useSolverTelemetry';
 import {
   createRangeMatrix,
   type RangeMatrixController,
@@ -298,6 +298,9 @@ export function createExplorerView(options: {
   const comboDetailHost = element.querySelector<HTMLElement>('[data-combo-detail-host]');
   const nodeLockHost = element.querySelector<HTMLElement>('[data-node-lock-host]');
   const dumpCsvBtn = element.querySelector<HTMLButtonElement>('[data-dump-csv]');
+  const liveStatePill = element.querySelector<HTMLElement>('[data-live-state-pill]');
+  const toolbarSolveBtn = element.querySelector<HTMLButtonElement>('[data-toolbar-solve]');
+  const toolbarStopBtn = element.querySelector<HTMLButtonElement>('[data-toolbar-stop]');
   const saveSolveBtns = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-save-solve]'));
   const errorBanner = element.querySelector<HTMLElement>('[data-error-banner]');
   const tabButtons = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-tab]'));
@@ -330,6 +333,9 @@ export function createExplorerView(options: {
   let saveStatusTimer: number | null = null;
   let treeCollapsed = false;
   let inlineRunoutPopulated = false;
+  let liveRefreshInFlight = false;
+  let lastLiveIteration = -1;
+  let toolbarBusy = false;
 
   const setError = (message: string | null): void => {
     if (!errorBanner) return;
@@ -340,6 +346,39 @@ export function createExplorerView(options: {
   const showLoading = (show: boolean): void => {
     loading = show;
     if (loadingState) loadingState.hidden = !show;
+  };
+
+  const formatCount = (value: number): string =>
+    Number.isFinite(value) ? Math.max(0, Math.round(value)).toLocaleString('en-US') : '0';
+
+  const renderLiveState = (snap: SolverTelemetrySnapshot): void => {
+    const state = snap.state;
+    const hasIterations = snap.maxIterations > 0;
+    if (liveStatePill) {
+      liveStatePill.dataset.state = state;
+      if (state === 'solving') {
+        liveStatePill.textContent = hasIterations
+          ? `Solving ${formatCount(snap.iteration)}/${formatCount(snap.maxIterations)}`
+          : `Solving ${formatCount(snap.iteration)}`;
+      } else if (state === 'solved') {
+        liveStatePill.textContent = 'Solved';
+      } else if (state === 'error') {
+        liveStatePill.textContent = 'Solver error';
+      } else if (state === 'building') {
+        liveStatePill.textContent = 'Building tree';
+      } else {
+        liveStatePill.textContent = 'Pre-solve';
+      }
+    }
+    const busy = state === 'solving' || state === 'building';
+    if (toolbarSolveBtn) {
+      toolbarSolveBtn.disabled = toolbarBusy || busy || !hasTree;
+      toolbarSolveBtn.textContent = state === 'solved' ? 'Re-solve' : 'Solve';
+    }
+    if (toolbarStopBtn) {
+      toolbarStopBtn.hidden = !busy;
+      toolbarStopBtn.disabled = toolbarBusy;
+    }
   };
 
   const activateTab = (tab: string): void => {
@@ -931,6 +970,54 @@ export function createExplorerView(options: {
     }
   };
 
+  const handleToolbarSolve = async (): Promise<void> => {
+    if (toolbarBusy) return;
+    toolbarBusy = true;
+    renderLiveState(sharedSolverTelemetry.getSnapshot());
+    try {
+      await client.startSolve({ engine: 'gpu_hip', precision: 'bf16', gpu_mode: 'auto', iterations: 4000, accuracy: 0.5, log_interval: 40 });
+      setError(null);
+      await sharedSolverTelemetry.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? `Solve failed: ${error.message}` : 'Solve failed.');
+    } finally {
+      toolbarBusy = false;
+      if (!disposed) renderLiveState(sharedSolverTelemetry.getSnapshot());
+    }
+  };
+
+  const handleToolbarStop = async (): Promise<void> => {
+    if (toolbarBusy) return;
+    toolbarBusy = true;
+    renderLiveState(sharedSolverTelemetry.getSnapshot());
+    try {
+      await client.stopSolve();
+      setError(null);
+      await sharedSolverTelemetry.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? `Stop failed: ${error.message}` : 'Stop failed.');
+    } finally {
+      toolbarBusy = false;
+      if (!disposed) renderLiveState(sharedSolverTelemetry.getSnapshot());
+    }
+  };
+
+  const refreshLiveNode = async (): Promise<void> => {
+    if (disposed || liveRefreshInFlight || !hasTree) return;
+    liveRefreshInFlight = true;
+    const token = requestToken;
+    try {
+      const node = await client.getSolveNode(currentNodeId, cards || undefined);
+      if (disposed || token !== requestToken) return;
+      renderNode(node);
+      ensureTreePanel()?.setActiveNode(node.node_id);
+    } catch {
+      // Transient 409s (e.g. tree mid-rebuild) and network blips are ignored while solving.
+    } finally {
+      liveRefreshInFlight = false;
+    }
+  };
+
   const handleDumpCsv = (): void => {
     if (!currentNode || currentNode.type !== 'action') {
       setError('Dump CSV requires an action node.');
@@ -966,14 +1053,23 @@ export function createExplorerView(options: {
   };
 
   dumpCsvBtn?.addEventListener('click', handleDumpCsv);
+  toolbarSolveBtn?.addEventListener('click', () => { void handleToolbarSolve(); });
+  toolbarStopBtn?.addEventListener('click', () => { void handleToolbarStop(); });
   for (const btn of saveSolveBtns) {
     btn.addEventListener('click', () => { void handleSaveSolve(); });
   }
 
-  let prevState = sharedSolverTelemetry.getSnapshot().state;
+  const initialSnapshot = sharedSolverTelemetry.getSnapshot();
+  let prevState = initialSnapshot.state;
+  renderLiveState(initialSnapshot);
   const unsubscribeTelemetry = sharedSolverTelemetry.subscribe((snap) => {
+    renderLiveState(snap);
     if ((prevState !== 'solved' && snap.state === 'solved') || (!hasTree && Boolean(snap.health?.has_tree))) {
       void loadHealthAndTree();
+    }
+    if (snap.state === 'solving' && snap.iteration !== lastLiveIteration) {
+      lastLiveIteration = snap.iteration;
+      void refreshLiveNode();
     }
     prevState = snap.state;
   });

@@ -5,6 +5,9 @@
       <p>Browse the solved game tree, inspect combo strategy and EV, then lock actions and re-solve.</p>
     </div>
     <div class="explorer-header__toolbar" data-explorer-toolbar role="toolbar" aria-label="Explorer actions">
+      <span class="explorer-state-pill" data-live-state-pill data-state="idle" role="status" aria-live="polite">Pre-solve</span>
+      <button type="button" class="btn" data-toolbar-solve disabled>Solve</button>
+      <button type="button" class="btn" data-toolbar-stop hidden>Stop</button>
       <button type="button" class="btn" data-dump-csv disabled>Dump CSV</button>
       <button type="button" class="btn btn--primary" data-save-solve>Save Solve</button>
     </div>
