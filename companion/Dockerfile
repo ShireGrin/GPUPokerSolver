@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py db.py pt4.py ranges.py ./
+COPY *.py ./
 
 EXPOSE 8766
 
