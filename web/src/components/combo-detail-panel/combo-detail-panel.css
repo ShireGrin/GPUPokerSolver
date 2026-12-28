@@ -127,6 +127,11 @@
   box-shadow: inset 0 0 0 1px var(--accent, #f59e0b);
 }
 
+.combo-detail__tile.is-highlighted {
+  border-color: var(--info, #38bdf8);
+  box-shadow: 0 0 0 1px var(--info, #38bdf8), 0 0 8px rgba(56, 189, 248, 0.45);
+}
+
 .combo-detail__tile.is-blocked {
   opacity: 0.5;
   border-style: dashed;

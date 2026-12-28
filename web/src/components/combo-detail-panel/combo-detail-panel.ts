@@ -68,6 +68,8 @@ export interface ComboDetailPanelController {
   setHovered: (handClass: string | null) => void;
   /** Enable/disable painter mode for combo-tile locking. */
   setPainterMode: (active: boolean) => void;
+  /** Highlight specific combo codes (e.g. from Hand Category selection). */
+  setHighlightedCombos: (combos: ReadonlySet<string> | null) => void;
   /** Active hand class being displayed (hover wins over pinned). */
   getActiveHandClass: () => string | null;
   getSource: () => ComboDetailSource;
@@ -171,6 +173,7 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
   let pinned: string | null = options.pinnedHandClass ?? null;
   let hovered: string | null = options.hoveredHandClass ?? null;
   let painterMode = Boolean(options.painterMode);
+  let highlightedCombos: ReadonlySet<string> = new Set<string>();
   let lockedCombos: ReadonlySet<string> = new Set<string>();
   const onPaintCombo = options.onPaintCombo;
 
@@ -210,6 +213,7 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
     tile.dataset.combo = row.combo;
     if (blocked) tile.classList.add('is-blocked');
     if (lockedCombos.has(row.combo)) tile.classList.add('is-locked');
+    if (highlightedCombos.has(row.combo)) tile.classList.add('is-highlighted');
 
     const cardsEl = document.createElement('span');
     cardsEl.className = 'combo-detail__cards';
@@ -403,6 +407,10 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
     setPainterMode: (active) => {
       painterMode = active;
       element.classList.toggle('is-painter-mode', active);
+      render();
+    },
+    setHighlightedCombos: (combos) => {
+      highlightedCombos = combos ?? new Set<string>();
       render();
     },
     getActiveHandClass,

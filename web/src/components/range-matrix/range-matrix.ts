@@ -148,6 +148,8 @@ export interface RangeMatrixController {
   setHeatData: (heatData: RangeMatrixHeatData | null) => void;
   setLockedClasses: (locked: ReadonlySet<string> | null) => void;
   getLockedClasses: () => ReadonlySet<string>;
+  setHighlightedClasses: (highlighted: ReadonlySet<string> | null) => void;
+  getHighlightedClasses: () => ReadonlySet<string>;
   setPainterMode: (enabled: boolean) => void;
   getPainterMode: () => boolean;
   setWeight: (handClassCode: string, weight: number) => void;
@@ -215,6 +217,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   let heatData: RangeMatrixHeatData = options.heatData ?? {};
   let paintWeight = clampWeight(options.paintWeight ?? 1);
   let lockedHandClasses: ReadonlySet<string> = options.lockedHandClasses ?? new Set<string>();
+  let highlightedHandClasses: ReadonlySet<string> = new Set<string>();
   let painterMode = options.painterMode ?? false;
   let selectedHandClass: string | null = null;
   let hoveredHandClass: string | null = null;
@@ -379,6 +382,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     cell.classList.toggle('is-dimmed', mode !== 'range' && weight <= 0 && !data);
     const isLocked = lockedHandClasses.has(handClass.code);
     cell.classList.toggle('is-locked', isLocked);
+    cell.classList.toggle('is-highlighted', highlightedHandClasses.has(handClass.code));
     cell.setAttribute('aria-pressed', selectedHandClass === handClass.code ? 'true' : 'false');
     cell.dataset.locked = isLocked ? 'true' : 'false';
 
@@ -614,6 +618,13 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
 
   const getLockedClasses = (): ReadonlySet<string> => lockedHandClasses;
 
+  const setHighlightedClasses = (highlighted: ReadonlySet<string> | null): void => {
+    highlightedHandClasses = highlighted ?? new Set<string>();
+    render();
+  };
+
+  const getHighlightedClasses = (): ReadonlySet<string> => highlightedHandClasses;
+
   const applyPainterMode = (): void => {
     element.classList.toggle('is-painter-mode', painterMode);
     if (painterToggleElement) {
@@ -687,6 +698,8 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     setHeatData,
     setLockedClasses,
     getLockedClasses,
+    setHighlightedClasses,
+    getHighlightedClasses,
     setPainterMode,
     getPainterMode: () => painterMode,
     setWeight,

@@ -26,6 +26,7 @@ export interface NodeLockPanelOptions {
   client?: SolverClient;
   onPainterChange?: (active: boolean) => void;
   onLocksChange?: (lockedCombos: ReadonlySet<string>) => void;
+  onHighlightChange?: (handClasses: ReadonlySet<string>, combos: ReadonlySet<string>) => void;
   onResolve?: () => void;
 }
 
@@ -205,6 +206,23 @@ export function createNodeLockPanel(options: NodeLockPanelOptions = {}): NodeLoc
     if (!categoryCountEl || !categorySelectEl) return;
     const count = combosForCategory(categorySelectEl.value).length;
     categoryCountEl.textContent = `${count} combo${count === 1 ? '' : 's'}`;
+  };
+
+  const emitHighlightChange = (): void => {
+    if (!options.onHighlightChange || !categorySelectEl) return;
+    const category = categorySelectEl.value;
+    const combos = new Set(combosForCategory(category));
+    const handClasses = new Set<string>();
+    for (const combo of combos) {
+      const handClass = normalizeComboToHandClass(combo);
+      if (handClass) handClasses.add(handClass);
+    }
+    options.onHighlightChange(handClasses, combos);
+  };
+
+  const handleCategoryChange = (): void => {
+    updateCategoryCount();
+    emitHighlightChange();
   };
 
   const renderSliders = (): void => {
@@ -436,7 +454,7 @@ export function createNodeLockPanel(options: NodeLockPanelOptions = {}): NodeLoc
   window.addEventListener('pointerup', handlePointerUp);
 
   painterToggleEl?.addEventListener('click', () => setPainterMode(!painterMode));
-  categorySelectEl?.addEventListener('change', updateCategoryCount);
+  categorySelectEl?.addEventListener('change', handleCategoryChange);
   lockCategoryBtn?.addEventListener('click', () => { void lockCategory(); });
   unlockCategoryBtn?.addEventListener('click', () => { void unlockCategory(); });
   lockSelectedBtn?.addEventListener('click', () => { void lockSelected(); });
@@ -465,6 +483,7 @@ export function createNodeLockPanel(options: NodeLockPanelOptions = {}): NodeLoc
       updateButtonStates();
       const locked = getCurrentLockedSet();
       options.onLocksChange?.(locked);
+      emitHighlightChange();
     },
     setSelectedHandClass: (handClass) => {
       selectedHandClass = handClass ? handClass.toUpperCase() : null;
@@ -476,6 +495,7 @@ export function createNodeLockPanel(options: NodeLockPanelOptions = {}): NodeLoc
     setBoard: (nextBoard) => {
       board = nextBoard;
       updateCategoryCount();
+      emitHighlightChange();
     },
     setPainterMode,
     isPainterMode: () => painterMode,

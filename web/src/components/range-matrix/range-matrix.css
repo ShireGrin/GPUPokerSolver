@@ -172,6 +172,12 @@
   border-color: var(--warning, #f59e0b);
 }
 
+.range-matrix__cell.is-highlighted {
+  border-color: var(--info, #38bdf8);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35), 0 0 10px rgba(56, 189, 248, 0.45);
+  z-index: 3;
+}
+
 /* Lock badge shown only on locked hand classes. */
 .range-matrix__lock {
   display: none;

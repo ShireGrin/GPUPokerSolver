@@ -330,6 +330,8 @@ export function createExplorerView(options: {
   let preselectedRiver = '';
   let painterMode = false;
   let lockedHandClasses: ReadonlySet<string> = new Set<string>();
+  let highlightedHandClasses: ReadonlySet<string> = new Set<string>();
+  let highlightedCombos: ReadonlySet<string> = new Set<string>();
   let saveStatusTimer: number | null = null;
   let treeCollapsed = false;
   let inlineRunoutPopulated = false;
@@ -485,6 +487,12 @@ export function createExplorerView(options: {
           }
           lockedHandClasses = handClasses;
           matrix?.setLockedClasses(lockedHandClasses);
+        },
+        onHighlightChange: (handClasses, combos) => {
+          highlightedHandClasses = handClasses;
+          highlightedCombos = combos;
+          matrix?.setHighlightedClasses(highlightedHandClasses);
+          comboDetailPanel?.setHighlightedCombos(highlightedCombos);
         },
         onResolve: () => {
           void reSolve();
@@ -764,7 +772,7 @@ export function createExplorerView(options: {
   const renderLockPanel = (node: ActionNodeResponse | null, handClass: string | null): void => {
     const panel = ensureNodeLockPanel();
     if (!panel) return;
-    panel.setBoard(cards);
+    panel.setBoard([...parseCards(initialBoard), ...parseCards(cards)].map((c) => c.code).join(','));
     panel.setSelectedHandClass(handClass);
     panel.setNode(node);
   };
