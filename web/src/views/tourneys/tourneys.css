@@ -32,6 +32,29 @@
   max-width: 62ch;
 }
 
+.tourneys-header__side {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.tourneys-auto-ev-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tourneys-auto-ev-btn__icon {
+  font-size: 0.9rem;
+  line-height: 1;
+}
+
 .tourneys-header__pills {
   display: flex;
   gap: 8px;
@@ -560,6 +583,76 @@
   color: var(--text-primary, #e6edf3);
 }
 
+/* Slide-over Auto-EV Batch drawer */
+.auto-ev-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(1, 4, 9, 0.62);
+  backdrop-filter: blur(2px);
+}
+
+.auto-ev-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 51;
+  width: min(720px, 100vw);
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border, #30363d);
+  background: var(--surface-1, #0d1117);
+  box-shadow: -18px 0 48px rgba(1, 4, 9, 0.55);
+  animation: auto-ev-slide-in 180ms ease-out;
+}
+
+@keyframes auto-ev-slide-in {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+.auto-ev-drawer__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border, #30363d);
+  background: var(--surface-2, #161b22);
+}
+
+.auto-ev-drawer__title {
+  margin: 0 0 2px;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.auto-ev-drawer__subtitle {
+  color: var(--text-muted, #8b949e);
+  font-size: 0.8rem;
+}
+
+.auto-ev-drawer__close {
+  border: 1px solid var(--border, #30363d);
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
+  background: var(--surface-2, #161b22);
+  color: var(--text-primary, #e6edf3);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+
+.auto-ev-drawer__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 24px;
+}
+
 @media (max-width: 860px) {
   .tourneys-split {
     grid-template-columns: 1fr;
@@ -567,5 +660,14 @@
 
   .tourneys-master {
     max-height: 260px;
+  }
+
+  .tourneys-header__side {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .auto-ev-drawer {
+    width: 100vw;
   }
 }

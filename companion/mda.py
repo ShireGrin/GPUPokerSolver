@@ -2,7 +2,19 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import Any
+
+
+def _as_float(value: Any) -> float | None:
+    """Coerce Postgres Decimal/numeric values to float while preserving None."""
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return float(value)
+    if isinstance(value, (int, float, Decimal)):
+        return float(value)
+    return float(value)
 
 
 def _parse_pairs(text: str | None) -> list[tuple[str, float]]:
@@ -30,11 +42,11 @@ def fetch_mda_filters(conn: Any) -> dict[str, Any]:
             {
                 "id_cluster": r[0],
                 "cluster_name": r[1],
-                "vpip_mean": r[2],
-                "pfr_mean": r[3],
-                "threebet_mean": r[4],
-                "af_mean": r[5],
-                "wtsd_mean": r[6],
+                "vpip_mean": _as_float(r[2]),
+                "pfr_mean": _as_float(r[3]),
+                "threebet_mean": _as_float(r[4]),
+                "af_mean": _as_float(r[5]),
+                "wtsd_mean": _as_float(r[6]),
             }
             for r in cur.fetchall()
         ]
@@ -48,8 +60,8 @@ def fetch_mda_filters(conn: Any) -> dict[str, Any]:
                 "id_scenario": r[0],
                 "name": r[1],
                 "description": r[2],
-                "frequency": r[3],
-                "typical_pot_bb": r[4],
+                "frequency": _as_float(r[3]),
+                "typical_pot_bb": _as_float(r[4]),
                 "parent_scenario_id": r[5],
             }
             for r in cur.fetchall()
@@ -69,8 +81,8 @@ def fetch_mda_filters(conn: Any) -> dict[str, Any]:
             {
                 "id_stack_cluster": r[0],
                 "cluster_name": r[1],
-                "bb_min": r[2],
-                "bb_max": r[3],
+                "bb_min": _as_float(r[2]),
+                "bb_max": _as_float(r[3]),
             }
             for r in cur.fetchall()
         ]
