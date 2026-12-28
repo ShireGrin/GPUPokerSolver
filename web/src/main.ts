@@ -5,6 +5,7 @@
  *   - tourneys: PT4 tournament / hand review (Companion API)
  *   - setup:    Spot setup, tree building, VRAM estimate & solve
  *   - strategy: Strategy & Lock explorer
+ *   - stats-mda: MDA Profile Explorer + Hero Stats & Ranges (lazy-loaded)
  */
 
 import { SolverClient } from './api/solverClient.ts';
@@ -14,6 +15,7 @@ import { createAppShell } from './shell/app-shell.ts';
 import { createTourneysView } from './views/tourneys/tourneys.ts';
 import { createSetupView } from './views/setup/setup.ts';
 import { createExplorerView } from './views/explorer/explorer.ts';
+import { createStatsMdaView } from './views/stats-mda/stats-mda.ts';
 import './styles/tokens.css';
 import './shell/app-shell.css';
 
@@ -35,6 +37,7 @@ if (root) {
   const tourneysHost = shell.getViewPanel('tourneys');
   const setupHost = shell.getViewPanel('setup');
   const strategyHost = shell.getViewPanel('strategy');
+  const statsMdaHost = shell.getViewPanel('stats-mda');
 
   // Setup & Solve view
   const setupView = createSetupView({ mount: setupHost ?? undefined, client: solverClient });
@@ -56,6 +59,19 @@ if (root) {
     mount: strategyHost ?? undefined,
     client: solverClient,
     onNavigate: (view) => shell.setView(view),
+  });
+
+  // Stats & MDA view — MDA Profile Explorer (default) + lazy Hero Stats & Ranges.
+  const setupEl = setupView as HTMLElement & {
+    setPlayerRange?: (side: 'oop' | 'ip', rangeText: string, opts?: { jump?: boolean }) => void;
+  };
+  createStatsMdaView({
+    mount: statsMdaHost ?? undefined,
+    client: companionClient,
+    onApplyRange: (side, rangeText) => {
+      setupEl.setPlayerRange?.(side, rangeText);
+    },
+    onJumpToSetup: () => shell.setView('setup'),
   });
 
   // Drawer mounts requested by the Strategy Studio slide-over panels.
