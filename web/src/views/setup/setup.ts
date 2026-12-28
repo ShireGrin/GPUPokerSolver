@@ -480,6 +480,19 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
       renderSizes();
       return;
     }
+    const tabBtn = target.closest<HTMLButtonElement>('[data-setup-tab]');
+    if (tabBtn) {
+      const selected = tabBtn.dataset.setupTab ?? 'log';
+      element.querySelectorAll<HTMLButtonElement>('[data-setup-tab]').forEach((btn) => {
+        const active = btn.dataset.setupTab === selected;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-selected', String(active));
+      });
+      element.querySelectorAll<HTMLElement>('[data-setup-panel]').forEach((panel) => {
+        panel.hidden = panel.dataset.setupPanel !== selected;
+      });
+      return;
+    }
     if (target.closest('[data-action="build"]')) { void runBuild(); return; }
     if (target.closest('[data-action="estimate"]')) { void runEstimate(); return; }
     if (target.closest('[data-action="start"]')) { void runStart(); return; }

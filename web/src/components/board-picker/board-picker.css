@@ -3,7 +3,7 @@
 .board-picker {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   color: var(--text, #e6edf3);
 }
@@ -29,8 +29,8 @@
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-width: 54px;
-  padding: 4px 6px;
+  min-width: 46px;
+  padding: 3px 5px;
   border: 1px solid var(--border, #243040);
   border-radius: var(--radius-sm, 4px);
   background: var(--panel-2, #161e29);
@@ -117,10 +117,10 @@
 /* Compact horizontal 4 suit rows x 13 rank columns, ~140px tall. */
 .board-picker__deck {
   display: grid;
-  grid-template-columns: 22px repeat(13, minmax(0, 1fr));
-  grid-template-rows: 18px repeat(4, 28px);
-  gap: 3px;
-  padding: 6px;
+  grid-template-columns: 18px repeat(13, minmax(0, 1fr));
+  grid-template-rows: 14px repeat(4, 24px);
+  gap: 2px;
+  padding: 4px;
   border: 1px solid var(--border, #243040);
   border-radius: var(--radius, 8px);
   background: var(--bg-elevated, #0f151d);
