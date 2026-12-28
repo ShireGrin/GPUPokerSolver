@@ -22,11 +22,24 @@ _client_initialized = False
 
 
 def get_cache_ttl() -> int:
-    raw = os.environ.get("STATS_CACHE_TTL", "300")
+    raw = os.environ.get("STATS_CACHE_TTL", "1800")
     try:
         return max(0, int(raw))
     except (TypeError, ValueError):
-        return 300
+        return 1800
+
+
+def get_cache_hand_bucket() -> int:
+    """Return number of new PT4 hands per cache bucket (0 disables bucketing)."""
+    raw = os.environ.get("STATS_CACHE_HAND_BUCKET", "25")
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 25
+
+
+def is_cache_enabled() -> bool:
+    return _get_client() is not None
 
 
 def _get_client() -> Any:
