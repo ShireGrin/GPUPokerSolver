@@ -53,6 +53,15 @@
         <span class="hero-stats__label">Date to</span>
         <input type="date" class="input" data-filter-date-to />
       </label>
+      <div class="hero-stats__field">
+        <span class="hero-stats__label">Quick Range</span>
+        <div class="hero-stats__date-presets" role="group" aria-label="Date range presets">
+          <button type="button" class="btn btn--ghost btn--xs" data-date-preset="7">7d</button>
+          <button type="button" class="btn btn--ghost btn--xs is-active" data-date-preset="30">30d</button>
+          <button type="button" class="btn btn--ghost btn--xs" data-date-preset="90">90d</button>
+          <button type="button" class="btn btn--ghost btn--xs" data-date-preset="all">All</button>
+        </div>
+      </div>
       <label class="hero-stats__field">
         <span class="hero-stats__label">Action</span>
         <select class="input" data-filter-action>
@@ -79,66 +88,68 @@
 
   <section class="hero-stats__kpis" data-stats-kpis aria-label="Hero KPI summary"></section>
 
-  <div class="hero-stats__breakdowns">
-    <section class="card hero-stats__table-card">
-      <h3 class="card__title">By Position</h3>
-      <div class="hero-stats__table-wrap">
-        <table class="hero-stats__table">
-          <thead>
-            <tr>
-              <th>Pos</th>
-              <th class="num">Hands</th>
-              <th class="num">VPIP</th>
-              <th class="num">PFR</th>
-              <th class="num">Net BB</th>
-              <th class="num">EV BB</th>
-            </tr>
-          </thead>
-          <tbody data-stats-by-position></tbody>
-        </table>
+  <div class="hero-stats__workspace">
+    <section class="card hero-stats__ranges-card">
+      <div class="hero-stats__ranges-head">
+        <h3 class="card__title">Played Ranges</h3>
+        <div class="hero-stats__mode-toggle" data-stats-mode-toggle role="group" aria-label="Played range display mode">
+          <button type="button" class="btn btn--ghost is-active" data-stats-mode="freq" aria-pressed="true">Played Freq</button>
+          <button type="button" class="btn btn--ghost" data-stats-mode="ev" aria-pressed="false">EV Heatmap</button>
+        </div>
+      </div>
+
+      <div class="hero-stats__matrix-host" data-stats-matrix-host></div>
+
+      <div class="hero-stats__inspector" data-stats-inspector role="status" aria-live="polite">
+        Hover a hand class to inspect played frequency and EV (all dealt hands).
+      </div>
+
+      <div class="hero-stats__actions">
+        <button type="button" class="btn" data-stats-send-oop>Send to OOP Range</button>
+        <button type="button" class="btn" data-stats-send-ip>Send to IP Range</button>
+        <span class="hero-stats__range-text" data-stats-range-text></span>
+        <p class="hero-stats__save-message" data-stats-save-message role="status" aria-live="polite" hidden></p>
       </div>
     </section>
 
-    <section class="card hero-stats__table-card">
-      <h3 class="card__title">By Stack</h3>
-      <div class="hero-stats__table-wrap">
-        <table class="hero-stats__table">
-          <thead>
-            <tr>
-              <th>Stack</th>
-              <th class="num">Hands</th>
-              <th class="num">VPIP</th>
-              <th class="num">PFR</th>
-              <th class="num">Net BB</th>
-              <th class="num">EV BB</th>
-            </tr>
-          </thead>
-          <tbody data-stats-by-stack></tbody>
-        </table>
-      </div>
-    </section>
+    <div class="hero-stats__breakdowns">
+      <section class="card hero-stats__table-card">
+        <h3 class="card__title">By Position</h3>
+        <div class="hero-stats__table-wrap">
+          <table class="hero-stats__table">
+            <thead>
+              <tr>
+                <th>Pos</th>
+                <th class="num">Hands</th>
+                <th class="num">VPIP</th>
+                <th class="num">PFR</th>
+                <th class="num">Net BB</th>
+                <th class="num">EV BB</th>
+              </tr>
+            </thead>
+            <tbody data-stats-by-position></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card hero-stats__table-card">
+        <h3 class="card__title">By Stack</h3>
+        <div class="hero-stats__table-wrap">
+          <table class="hero-stats__table">
+            <thead>
+              <tr>
+                <th>Stack</th>
+                <th class="num">Hands</th>
+                <th class="num">VPIP</th>
+                <th class="num">PFR</th>
+                <th class="num">Net BB</th>
+                <th class="num">EV BB</th>
+              </tr>
+            </thead>
+            <tbody data-stats-by-stack></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
   </div>
-
-  <section class="card hero-stats__ranges-card">
-    <div class="hero-stats__ranges-head">
-      <h3 class="card__title">Played Ranges</h3>
-      <div class="hero-stats__mode-toggle" data-stats-mode-toggle role="group" aria-label="Played range display mode">
-        <button type="button" class="btn btn--ghost is-active" data-stats-mode="freq" aria-pressed="true">Played Freq</button>
-        <button type="button" class="btn btn--ghost" data-stats-mode="ev" aria-pressed="false">EV Heatmap</button>
-      </div>
-    </div>
-
-    <div class="hero-stats__matrix-host" data-stats-matrix-host></div>
-
-    <div class="hero-stats__inspector" data-stats-inspector role="status" aria-live="polite">
-      Hover a hand class to inspect played frequency and EV.
-    </div>
-
-    <div class="hero-stats__actions">
-      <button type="button" class="btn" data-stats-send-oop>Send to OOP Range</button>
-      <button type="button" class="btn" data-stats-send-ip>Send to IP Range</button>
-      <span class="hero-stats__range-text" data-stats-range-text></span>
-      <p class="hero-stats__save-message" data-stats-save-message role="status" aria-live="polite" hidden></p>
-    </div>
-  </section>
 </section>

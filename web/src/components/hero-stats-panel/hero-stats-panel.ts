@@ -56,18 +56,34 @@ interface HeroStatsFilterState {
   action: StatsRangeAction;
 }
 
-const DEFAULT_FILTERS: HeroStatsFilterState = {
-  player: '',
-  db: '',
-  position: '',
-  minStackBb: '',
-  maxStackBb: '',
-  minBuyin: '',
-  maxBuyin: '',
-  dateFrom: '',
-  dateTo: '',
-  action: 'vpip',
-};
+function formatIsoDate(date: Date): string {
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function defaultDateRange(days = 30): { dateFrom: string; dateTo: string } {
+  const today = new Date();
+  const from = new Date(today.getTime() - days * 24 * 60 * 60 * 1000);
+  return { dateFrom: formatIsoDate(from), dateTo: formatIsoDate(today) };
+}
+
+function createDefaultFilters(): HeroStatsFilterState {
+  const { dateFrom, dateTo } = defaultDateRange(30);
+  return {
+    player: '',
+    db: '',
+    position: '',
+    minStackBb: '',
+    maxStackBb: '',
+    minBuyin: '',
+    maxBuyin: '',
+    dateFrom,
+    dateTo,
+    action: 'vpip',
+  };
+}
 
 function escapeHtml(value: string): string {
   return value
@@ -164,7 +180,7 @@ export function createHeroStatsPanel(
   let matrix: RangeMatrixController | null = null;
   let matrixMode: HeroStatsMatrixMode = 'freq';
   let currentRanges: StatsRangesResponse | null = null;
-  let appliedFilters: HeroStatsFilterState = { ...DEFAULT_FILTERS };
+  let appliedFilters: HeroStatsFilterState = createDefaultFilters();
   let requestToken = 0;
   let disposed = false;
   let messageTimer: number | null = null;
@@ -318,7 +334,7 @@ export function createHeroStatsPanel(
   const updateInspector = (handClass: string | null): void => {
     if (!inspectorEl) return;
     if (!handClass) {
-      inspectorEl.textContent = 'Hover a hand class to inspect played frequency and EV.';
+      inspectorEl.textContent = 'Hover a hand class to inspect played frequency and EV (all dealt hands).';
       return;
     }
     const hand: StatsHand | undefined = currentRanges?.hands?.[handClass];
@@ -326,9 +342,9 @@ export function createHeroStatsPanel(
       inspectorEl.innerHTML = `<strong>${escapeHtml(handClass)}</strong> · No sample`;
       return;
     }
+    const freqPct = hand.freq > 1 ? hand.freq : hand.freq * 100;
     inspectorEl.innerHTML =
-      `<strong>${escapeHtml(handClass)}</strong> · Dealt ${escapeHtml(formatInt(hand.dealt))} · ` +
-      `Played ${escapeHtml(formatInt(hand.played))} · Freq ${escapeHtml(formatPercent(hand.freq))} · ` +
+      `<strong>${escapeHtml(handClass)}</strong> · Played ${escapeHtml(formatInt(hand.played))}/${escapeHtml(formatInt(hand.dealt))} (${escapeHtml(formatPercent(freqPct))}) · ` +
       `Net BB ${escapeHtml(formatBb(hand.net_bb))} · EV BB ${escapeHtml(formatBb(hand.ev_bb))} · ` +
       `bb/100 ${escapeHtml(formatBb(hand.bb_per_100))} · EV bb/100 ${escapeHtml(formatBb(hand.ev_bb_per_100))}`;
   };
@@ -337,7 +353,13 @@ export function createHeroStatsPanel(
     const heat: Record<string, HandHeatData> = {};
     for (const [code, hand] of Object.entries(ranges.hands ?? {})) {
       const ev = Number(hand?.ev_bb_per_100 ?? NaN);
-      if (Number.isFinite(ev)) heat[code] = { ev };
+      const dealt = Number(hand?.dealt ?? 0);
+      const played = Number(hand?.played ?? 0);
+      const subLabel = dealt > 0 ? `${played}/${dealt}` : '';
+      heat[code] = {
+        ev: Number.isFinite(ev) ? ev : undefined,
+        subLabel,
+      };
     }
     return heat;
   };
@@ -367,11 +389,15 @@ export function createHeroStatsPanel(
     updateInspector(null);
   };
 
-  const loadData = async (): Promise<void> => {
+  const setActiveDatePreset = (preset: string | null): void => {
+    for (const btn of element.querySelectorAll<HTMLButtonElement>('[data-date-preset]')) {
+      btn.classList.toggle('is-active', btn.dataset.datePreset === preset);
+    }
+  };
+
+  const loadData = async (forceRefresh = false): Promise<void> => {
     if (disposed) return;
     const token = ++requestToken;
-    appliedFilters = readFiltersFromDom();
-    const params = toSummaryParams(appliedFilters);
     setError(null);
     setLoading(true);
     setStatus('Loading hero stats…');
@@ -381,6 +407,12 @@ export function createHeroStatsPanel(
         if (disposed || token !== requestToken) return;
         populateConfig(config);
       }
+      // Read filters AFTER populateConfig so initial load includes default Hero player & 30d window.
+      appliedFilters = readFiltersFromDom();
+      const params: StatsFilterParams = {
+        ...toSummaryParams(appliedFilters),
+        refresh: forceRefresh || undefined,
+      };
       const [summary, ranges] = await Promise.all([
         client.getStatsSummary(params),
         client.getStatsRanges({ ...params, action: appliedFilters.action }),
@@ -390,8 +422,9 @@ export function createHeroStatsPanel(
       renderPositionRows(summary.by_position ?? []);
       renderStackRows(summary.by_stack ?? []);
       applyRanges(ranges);
+      const cacheTag = summary.cached && ranges.cached ? ' · cached' : '';
       setStatus(
-        `Loaded ${formatInt(summary.overall.hands)} hands · ${formatInt(ranges.total_played)} played (${formatPercent(ranges.vpip_pct)} VPIP)`,
+        `Loaded ${formatInt(summary.overall.hands)} hands · ${formatInt(ranges.total_played)} played (${formatPercent(ranges.vpip_pct)} VPIP)${cacheTag}`,
       );
     } catch (err) {
       if (disposed || token !== requestToken) return;
@@ -424,11 +457,29 @@ export function createHeroStatsPanel(
 
   const onRefresh = (): void => {
     configLoaded = false;
-    void loadData();
+    void loadData(true);
   };
 
   const onModeClick = (event: MouseEvent): void => {
     const target = event.target as HTMLElement | null;
+    const presetBtn = target?.closest<HTMLButtonElement>('[data-date-preset]');
+    if (presetBtn && presetBtn.dataset.datePreset) {
+      const preset = presetBtn.dataset.datePreset;
+      if (preset === 'all') {
+        if (dateFromInput) dateFromInput.value = '';
+        if (dateToInput) dateToInput.value = '';
+      } else {
+        const days = Number(preset);
+        if (Number.isFinite(days) && days > 0) {
+          const { dateFrom, dateTo } = defaultDateRange(days);
+          if (dateFromInput) dateFromInput.value = dateFrom;
+          if (dateToInput) dateToInput.value = dateTo;
+        }
+      }
+      setActiveDatePreset(preset);
+      void loadData();
+      return;
+    }
     const btn = target?.closest<HTMLButtonElement>('[data-stats-mode]');
     if (!btn) return;
     const mode = btn.dataset.statsMode === 'ev' ? 'ev' : 'freq';
@@ -502,12 +553,14 @@ export function createHeroStatsPanel(
     matrix = createRangeMatrix({
       mount: matrixHost,
       readOnly: true,
+      hideModeButtons: true,
       mode: 'range',
       onHover: (detail) => updateInspector(detail.handClass),
     });
   }
 
-  writeFiltersToDom(DEFAULT_FILTERS);
+  writeFiltersToDom(appliedFilters);
+  setActiveDatePreset('30');
 
   if (options.mount) {
     options.mount.appendChild(element);

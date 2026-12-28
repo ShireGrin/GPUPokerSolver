@@ -227,6 +227,7 @@ export interface StatsFilterParams {
   date_from?: string;
   date_to?: string;
   tourney_id?: number;
+  refresh?: boolean;
 }
 
 export interface StatsOverall {
@@ -264,6 +265,7 @@ export interface StatsSummaryResponse {
   overall: StatsOverall;
   by_position: StatsPositionBreakdown[];
   by_stack: StatsStackBreakdown[];
+  cached?: boolean;
 }
 
 export interface StatsHand {
@@ -282,6 +284,7 @@ export interface StatsRangesResponse {
   total_played: number;
   vpip_pct: number;
   range_text: string;
+  cached?: boolean;
 }
 
 export type StatsRangeAction = 'all' | 'vpip' | 'pfr' | 'rfi' | 'call' | 'limp';
@@ -473,6 +476,7 @@ export class CompanionClient {
       date_from: params.date_from,
       date_to: params.date_to,
       tourney_id: params.tourney_id,
+      refresh: params.refresh ? true : undefined,
     });
     return this.request<StatsSummaryResponse>(`/stats/summary${query}`);
   }
@@ -492,6 +496,7 @@ export class CompanionClient {
       date_to: params.date_to,
       tourney_id: params.tourney_id,
       action: params.action,
+      refresh: params.refresh ? true : undefined,
     });
     return this.request<StatsRangesResponse>(`/stats/ranges${query}`);
   }

@@ -225,17 +225,23 @@
   transition: height 0.16s ease;
 }
 
-/* Range-weight fill (bottom-up amber wash). */
+/* Range-weight fill (full-square Qt-style amber wash, opacity = normalized weight). */
 .range-matrix__weight-fill {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: 0;
   height: 0;
-  border-radius: 0 0 calc(var(--radius-sm, 4px) - 1px) calc(var(--radius-sm, 4px) - 1px);
-  background: linear-gradient(180deg, rgba(245, 158, 11, 0.42), rgba(245, 158, 11, 0.16));
+  border-radius: calc(var(--radius-sm, 4px) - 1px);
   pointer-events: none;
-  transition: height 0.12s ease;
+  transition: background 0.14s ease, height 0.12s ease;
+}
+
+/* Full-square EV heatmap wash (Qt paint_evs style: red <-> neutral <-> green, opacity = range weight). */
+.range-matrix__ev-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: calc(var(--radius-sm, 4px) - 1px);
+  pointer-events: none;
+  transition: background 0.16s ease;
 }
 
 .range-matrix__label {
@@ -337,7 +343,8 @@
 
 /* Mode visibility: show only the active visual layers. */
 .range-matrix[data-mode='range'] .range-matrix__heat-fill,
-.range-matrix[data-mode='ev'] .range-matrix__heat-fill,
+.range-matrix[data-mode='range'] .range-matrix__ev-bg,
+.range-matrix[data-mode='range'] .range-matrix__bars,
 .range-matrix[data-mode='range'] .range-matrix__ev,
 .range-matrix[data-mode='range'] .range-matrix__ev-label {
   display: none;
@@ -345,20 +352,24 @@
 
 .range-matrix[data-mode='strategy'] .range-matrix__weight-fill,
 .range-matrix[data-mode='strategy'] .range-matrix__weight-label,
+.range-matrix[data-mode='strategy'] .range-matrix__ev-bg,
 .range-matrix[data-mode='strategy'] .range-matrix__bars,
 .range-matrix[data-mode='strategy'] .range-matrix__ev,
 .range-matrix[data-mode='strategy'] .range-matrix__ev-label {
   display: none;
 }
 
+.range-matrix[data-mode='ev'] .range-matrix__heat-fill,
 .range-matrix[data-mode='ev'] .range-matrix__weight-fill,
 .range-matrix[data-mode='ev'] .range-matrix__weight-label,
-.range-matrix[data-mode='ev'] .range-matrix__bars {
+.range-matrix[data-mode='ev'] .range-matrix__bars,
+.range-matrix[data-mode='ev'] .range-matrix__ev {
   display: none;
 }
 
 .range-matrix[data-mode='both'] .range-matrix__weight-fill,
-.range-matrix[data-mode='both'] .range-matrix__weight-label {
+.range-matrix[data-mode='both'] .range-matrix__weight-label,
+.range-matrix[data-mode='both'] .range-matrix__ev-bg {
   display: none;
 }
 

@@ -67,6 +67,10 @@ services:
       DB_SOLVER_PORT: ${DB_SOLVER_DOCKER_PORT:-5432}
       DB_PT4_HOST: ${DB_PT4_DOCKER_HOST:-host.docker.internal}
       SOLVER_API_URL: ${SOLVER_DOCKER_URL:-http://poker-solver:8765}
+      VALKEY_HOST: ${VALKEY_HOST:-valkey}
+      VALKEY_PORT: ${VALKEY_PORT:-6379}
+      VALKEY_DB: ${VALKEY_DB:-1}
+      STATS_CACHE_TTL: ${STATS_CACHE_TTL:-300}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

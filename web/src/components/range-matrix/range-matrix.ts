@@ -70,9 +70,8 @@ export interface StrategySlice {
 export interface HandHeatData {
   readonly strategy?: readonly StrategySlice[];
   readonly ev?: number;
-  /** Optional EV range for normalizing the EV bar (defaults auto-scale). */
-  readonly evMin?: number;
-  readonly evMax?: number;
+  /** Optional sub-label rendered in the cell (e.g. "12/45" sample count). */
+  readonly subLabel?: string;
 }
 
 /** Heat data keyed by canonical hand-class code (e.g. "AKs"). */
@@ -117,6 +116,8 @@ export interface RangeMatrixOptions {
   paintWeight?: number;
   /** Disable drag-painting in range mode (selection-only for Explorer view). */
   readOnly?: boolean;
+  /** Hide the built-in mode toolbar when the host provides its own mode switcher. */
+  hideModeButtons?: boolean;
   /** Optional set of hand-class codes rendered with a lock badge. */
   lockedHandClasses?: ReadonlySet<string>;
   /** Enable painter mode (click/drag emits paint events instead of range edits). */
@@ -308,6 +309,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
           >
             <span class="range-matrix__weight-fill" aria-hidden="true"></span>
             <span class="range-matrix__heat-fill" aria-hidden="true"></span>
+            <span class="range-matrix__ev-bg" aria-hidden="true"></span>
             <span class="range-matrix__label">${escapeAttr(handClass.code)}</span>
             <span class="range-matrix__weight-label" aria-hidden="true"></span>
             <span class="range-matrix__bars" aria-hidden="true"></span>
@@ -327,6 +329,12 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   };
 
   const buildModeButtons = (): void => {
+    if (options.hideModeButtons) {
+      modesElement.hidden = true;
+      modesElement.innerHTML = '';
+      return;
+    }
+    modesElement.hidden = false;
     modesElement.innerHTML = MODE_LABELS.map(
       (entry) => `
         <button
@@ -342,7 +350,16 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   const renderLegend = (): void => {
     if (mode === 'range') {
       legendElement.innerHTML = `
-        <span class="range-matrix__legend-item"><span class="range-matrix__legend-swatch" style="background: var(--accent, #f59e0b)"></span>Weight</span>
+        <span class="range-matrix__legend-item"><span class="range-matrix__legend-swatch" style="background: rgba(245, 158, 11, 0.85)"></span>In range (opacity = frequency / weight)</span>
+      `;
+      return;
+    }
+    if (mode === 'ev') {
+      legendElement.innerHTML = `
+        <span class="range-matrix__legend-item"><span class="range-matrix__legend-swatch" style="background: rgba(239, 68, 68, 0.78)"></span>Negative EV</span>
+        <span class="range-matrix__legend-item"><span class="range-matrix__legend-swatch" style="background: rgba(100, 116, 139, 0.35)"></span>Neutral</span>
+        <span class="range-matrix__legend-item"><span class="range-matrix__legend-swatch" style="background: rgba(16, 185, 129, 0.80)"></span>Positive EV</span>
+        <span class="range-matrix__legend-item">Opacity = range weight</span>
       `;
       return;
     }
@@ -356,26 +373,69 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     legendElement.innerHTML = items;
   };
 
-  const computeEvBounds = (): { min: number; max: number } => {
+  let cachedMaxWeight = 1;
+  let cachedEvScale = 1;
+  let cachedEvBounds = { min: 0, max: 0 };
+
+  const recomputeScales = (): void => {
+    let maxW = 0;
+    const absEvs: number[] = [];
     let min = Infinity;
     let max = -Infinity;
     for (const row of grid) {
       for (const handClass of row) {
+        const w = getRangeWeight(weights, handClass.code);
+        if (w > maxW) maxW = w;
         const data = heatData[handClass.code];
         if (!data || data.ev === undefined || !Number.isFinite(data.ev)) continue;
         if (data.ev < min) min = data.ev;
         if (data.ev > max) max = data.ev;
+        if (Math.abs(data.ev) > 1e-6) absEvs.push(Math.abs(data.ev));
       }
     }
-    if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 0 };
-    if (min === max) return { min: min - 1, max: max + 1 };
-    return { min, max };
+    cachedMaxWeight = maxW > 1e-4 ? maxW : 0;
+    if (absEvs.length > 0) {
+      absEvs.sort((a, b) => a - b);
+      // 85th percentile |EV| prevents a single small-sample outlier from washing out the grid.
+      const idx = Math.min(absEvs.length - 1, Math.floor(absEvs.length * 0.85));
+      cachedEvScale = Math.max(absEvs[idx], 1e-3);
+    } else {
+      cachedEvScale = 1;
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) {
+      cachedEvBounds = { min: 0, max: 0 };
+    } else if (min === max) {
+      cachedEvBounds = { min: min - 1, max: max + 1 };
+    } else {
+      cachedEvBounds = { min, max };
+    }
+  };
+
+  const evSquareColor = (ev: number, normalizedWeight: number, hasAnyWeights: boolean): string => {
+    // Smooth Qt-style tanh saturation around 0: red (<0) -> neutral (0) -> green (>0).
+    const t = Math.tanh(ev / cachedEvScale); // -1 .. +1
+    const mag = Math.abs(t);
+    const weightFactor = hasAnyWeights
+      ? (normalizedWeight > 0 ? 0.28 + 0.72 * normalizedWeight : 0.24)
+      : 1;
+    const alpha = Math.min(0.88, Math.max(0.08, (0.14 + 0.72 * mag) * weightFactor));
+    if (mag < 0.04) {
+      return `rgba(100, 116, 139, ${(0.18 * weightFactor).toFixed(3)})`;
+    }
+    if (t > 0) {
+      // Emerald green (#10b981 -> #22c55e)
+      return `rgba(16, 185, 129, ${alpha.toFixed(3)})`;
+    }
+    // Red (#ef4444)
+    return `rgba(239, 68, 68, ${alpha.toFixed(3)})`;
   };
 
   const renderCell = (handClass: HandClass): void => {
     const cell = cellElements.get(handClass.code);
     if (!cell) return;
     const weight = getRangeWeight(weights, handClass.code);
+    const hasAnyWeights = cachedMaxWeight > 0;
+    const normalizedWeight = hasAnyWeights ? Math.min(1, weight / cachedMaxWeight) : 0;
     const data = heatData[handClass.code];
 
     cell.classList.toggle('is-selected', selectedHandClass === handClass.code);
@@ -386,13 +446,26 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
     cell.setAttribute('aria-pressed', selectedHandClass === handClass.code ? 'true' : 'false');
     cell.dataset.locked = isLocked ? 'true' : 'false';
 
+    // Qt StrategyItemDelegate::paint_range style: full-square warm amber fill with opacity = normalized weight.
     const fill = cell.querySelector<HTMLElement>('.range-matrix__weight-fill');
-    if (fill) fill.style.height = `${(weight * 100).toFixed(0)}%`;
+    if (fill) {
+      if (weight > 0) {
+        const alpha = 0.16 + 0.72 * normalizedWeight;
+        fill.style.height = '100%';
+        fill.style.background = `rgba(245, 158, 11, ${alpha.toFixed(3)})`;
+      } else {
+        fill.style.height = '0%';
+        fill.style.background = 'transparent';
+      }
+    }
 
     const weightLabel = cell.querySelector<HTMLElement>('.range-matrix__weight-label');
-    if (weightLabel) weightLabel.textContent = formatWeight(weight);
+    if (weightLabel) {
+      weightLabel.textContent = data?.subLabel ?? formatWeight(weight);
+    }
 
-    // Full-cell proportional action-color heatmap (Qt StrategyItemDelegate style).
+    // Full-cell proportional action-color heatmap (Qt StrategyItemDelegate::paint_strategy style),
+    // modulated by range-weight opacity when weights are present.
     const heatFill = cell.querySelector<HTMLElement>('.range-matrix__heat-fill');
     const slices = data?.strategy ?? [];
     const total = slices.reduce((sum, slice) => sum + Math.max(0, slice.frequency), 0);
@@ -400,6 +473,10 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
       heatFill.replaceChildren();
       if (total > 0) {
         cell.classList.add('has-heat');
+        const strategyOpacity = hasAnyWeights
+          ? (weight > 0 ? 0.22 + 0.78 * normalizedWeight : 0.14)
+          : 1;
+        heatFill.style.opacity = strategyOpacity.toFixed(3);
         for (const slice of slices) {
           if (slice.frequency <= 0) continue;
           const block = document.createElement('span');
@@ -412,6 +489,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
         }
       } else {
         cell.classList.remove('has-heat');
+        heatFill.style.opacity = '1';
       }
     }
 
@@ -436,14 +514,22 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
       }
     }
 
+    // Full-square EV color wash (Qt paint_evs style: red <-> neutral <-> green, opacity scaled by range weight).
+    const evBg = cell.querySelector<HTMLElement>('.range-matrix__ev-bg');
     const evFill = cell.querySelector<HTMLElement>('.range-matrix__ev-fill');
     const evLabel = cell.querySelector<HTMLElement>('.range-matrix__ev-label');
     const ev = data?.ev;
+    if (evBg) {
+      if (ev !== undefined && Number.isFinite(ev)) {
+        evBg.style.background = evSquareColor(ev, normalizedWeight, hasAnyWeights);
+      } else {
+        evBg.style.background = 'transparent';
+      }
+    }
     if (evFill) {
       if (ev !== undefined && Number.isFinite(ev)) {
-        const bounds = computeEvBounds();
-        const span = bounds.max - bounds.min;
-        const pct = span > 0 ? ((ev - bounds.min) / span) * 100 : 50;
+        const span = cachedEvBounds.max - cachedEvBounds.min;
+        const pct = span > 0 ? ((ev - cachedEvBounds.min) / span) * 100 : 50;
         evFill.style.width = `${Math.max(0, Math.min(100, pct)).toFixed(1)}%`;
       } else {
         evFill.style.width = '0%';
@@ -476,6 +562,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
 
   const render = (): void => {
     applyMode();
+    recomputeScales();
     for (const row of grid) {
       for (const handClass of row) {
         renderCell(handClass);
@@ -488,6 +575,7 @@ export function createRangeMatrix(options: RangeMatrixOptions = {}): RangeMatrix
   const applyWeightToCell = (code: string, weight: number): void => {
     const normalized = normalizeHandClassCode(code);
     weights = setRangeWeight(weights, normalized, weight);
+    recomputeScales();
     const handClass = grid.flat().find((item) => item.code === normalized);
     if (handClass) renderCell(handClass);
   };
