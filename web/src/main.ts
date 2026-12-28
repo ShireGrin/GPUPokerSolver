@@ -22,9 +22,10 @@ const root = document.querySelector<HTMLDivElement>('#app');
 if (root) {
   root.innerHTML = '';
 
+  const initialHasTree = Boolean(sharedSolverTelemetry.getSnapshot().health?.has_tree);
   const shell = createAppShell({
     store: sharedSolverTelemetry,
-    initialView: 'setup',
+    initialView: initialHasTree ? 'strategy' : 'setup',
     mount: root,
   });
 
@@ -57,6 +58,31 @@ if (root) {
     onNavigate: (view) => shell.setView(view),
   });
 
+  // Drawer mounts requested by the Strategy Studio slide-over panels.
+  window.addEventListener('strategy:mount-setup-drawer', (event: Event) => {
+    const mount = (event as CustomEvent<{ mount?: HTMLElement }>).detail?.mount;
+    if (!mount) return;
+    mount.replaceChildren();
+    const drawerSetup = createSetupView({ mount, client: solverClient });
+    (drawerSetup as HTMLElement & { destroy?: () => void }).destroy?.();
+  });
+
+  window.addEventListener('strategy:mount-import-drawer', (event: Event) => {
+    const mount = (event as CustomEvent<{ mount?: HTMLElement }>).detail?.mount;
+    if (!mount) return;
+    mount.replaceChildren();
+    const importTourneys = createTourneysView({
+      client: companionClient,
+      mount,
+      onLoadSpot: (spot) => {
+        const setupEl = setupView as HTMLElement & { loadSpot?: (s: typeof spot) => void };
+        setupEl.loadSpot?.(spot);
+        shell.setView('setup');
+      },
+    });
+    void importTourneys.refresh();
+  });
+
   // Keep the solver client base URL in sync with the telemetry store.
   sharedSolverTelemetry.subscribe((snap) => {
     if (snap.baseUrl !== solverClient.getBaseUrl()) {
@@ -67,5 +93,14 @@ if (root) {
   // "Explore Strategy ->" from Setup & Solve switches to the explorer tab.
   window.addEventListener('setup:explore-strategy', () => {
     shell.setView('strategy');
+  });
+
+  // When a tree becomes available after initial setup, default into Strategy Studio.
+  let switchedToStrategy = initialHasTree;
+  sharedSolverTelemetry.subscribe((snap) => {
+    if (!switchedToStrategy && snap.health?.has_tree) {
+      switchedToStrategy = true;
+      shell.setView('strategy');
+    }
   });
 }

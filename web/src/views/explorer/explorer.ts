@@ -46,6 +46,7 @@ import {
   createNodeLockPanel,
   type NodeLockPanelController,
 } from '../../components/node-lock-panel/node-lock-panel';
+import { createSavedSolvesPanel, type SavedSolvesPanelController } from '../../components/saved-solves-panel/saved-solves-panel';
 import templateHtml from './explorer.html?raw';
 import './explorer.css';
 
@@ -305,6 +306,18 @@ export function createExplorerView(options: {
   const errorBanner = element.querySelector<HTMLElement>('[data-error-banner]');
   const tabButtons = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-tab]'));
   const tabPanels = Array.from(element.querySelectorAll<HTMLElement>('[data-tabpanel]'));
+  const drawerTriggers = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-open-drawer]'));
+  const drawerOpeners = drawerTriggers;
+  const drawer = element.querySelector<HTMLElement>('[data-drawer]');
+  const drawerBackdrop = element.querySelector<HTMLElement>('[data-drawer-backdrop]');
+  const drawerTitle = element.querySelector<HTMLElement>('[data-drawer-title]');
+  const drawerBody = element.querySelector<HTMLElement>('[data-drawer-body]');
+  const drawerCloseBtn = element.querySelector<HTMLButtonElement>('[data-drawer-close]');
+  let savedSolvesPanel: SavedSolvesPanelController | null = null;
+  let drawerOpener: HTMLElement | null = null;
+  let activeDrawer: string | null = null;
+  let setupDrawerHost: HTMLElement | null = null;
+  let importDrawerHost: HTMLElement | null = null;
 
   let matrix: RangeMatrixController | null = null;
   let treePanel: GameTreePanelController | null = null;
@@ -393,6 +406,101 @@ export function createExplorerView(options: {
       panel.hidden = panel.dataset.tabpanel !== tab;
     }
   };
+
+  const setDrawerExpanded = (drawerName: string | null): void => {
+    for (const btn of drawerOpeners) {
+      btn.setAttribute('aria-expanded', String(drawerName !== null && btn.dataset.openDrawer === drawerName));
+    }
+  };
+
+  const closeDrawer = (restoreFocus = true): void => {
+    if (!drawer) return;
+    drawer.hidden = true;
+    if (drawerBackdrop) drawerBackdrop.hidden = true;
+    drawer.classList.remove('is-open');
+    drawerBackdrop?.classList.remove('is-open');
+    activeDrawer = null;
+    setDrawerExpanded(null);
+    if (restoreFocus) drawerOpener?.focus();
+    drawerOpener = null;
+  };
+
+  const openDrawer = (name: string, opener: HTMLElement | null): void => {
+    if (!drawer || !drawerBody) return;
+    activeDrawer = name;
+    drawerOpener = opener;
+    drawerTitle && (drawerTitle.textContent = name === 'setup' ? 'Spot Setup' : name === 'import' ? 'Import Hand' : name === 'saves' ? 'Saved Solves' : 'Strategy Studio');
+    drawerBody.replaceChildren();
+    drawer.hidden = false;
+    if (drawerBackdrop) drawerBackdrop.hidden = false;
+    drawer.classList.add('is-open');
+    drawerBackdrop?.classList.add('is-open');
+    setDrawerExpanded(name);
+
+    if (name === 'saves') {
+      if (!savedSolvesPanel) {
+        savedSolvesPanel = createSavedSolvesPanel({
+          mount: drawerBody,
+          client: companionClient,
+          telemetry: sharedSolverTelemetry,
+          onLoadSolve: () => {
+            closeDrawer(false);
+            void loadHealthAndTree();
+          },
+        });
+      } else {
+        drawerBody.append(savedSolvesPanel.element);
+        void savedSolvesPanel.refresh();
+      }
+    } else if (name === 'setup') {
+      if (!setupDrawerHost) {
+        setupDrawerHost = document.createElement('div');
+        setupDrawerHost.className = 'explorer-drawer__embed';
+        drawerBody.append(setupDrawerHost);
+        window.dispatchEvent(new CustomEvent('strategy:mount-setup-drawer', { detail: { mount: setupDrawerHost } }));
+      } else {
+        drawerBody.append(setupDrawerHost);
+      }
+    } else if (name === 'import') {
+      if (!importDrawerHost) {
+        importDrawerHost = document.createElement('div');
+        importDrawerHost.className = 'explorer-drawer__embed';
+        drawerBody.append(importDrawerHost);
+        window.dispatchEvent(new CustomEvent('strategy:mount-import-drawer', { detail: { mount: importDrawerHost } }));
+      } else {
+        drawerBody.append(importDrawerHost);
+      }
+    }
+    requestAnimationFrame(() => drawer?.focus());
+  };
+
+  const toggleDrawer = (name: string, opener: HTMLElement | null): void => {
+    if (activeDrawer === name) {
+      closeDrawer();
+      return;
+    }
+    openDrawer(name, opener);
+  };
+
+  for (const btn of drawerTriggers) {
+    btn.addEventListener('click', () => toggleDrawer(btn.dataset.openDrawer ?? '', btn));
+  }
+  drawerCloseBtn?.addEventListener('click', () => closeDrawer());
+  drawerBackdrop?.addEventListener('click', () => closeDrawer());
+
+  const onDrawerKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && activeDrawer !== null) {
+      event.preventDefault();
+      closeDrawer();
+    }
+  };
+  window.addEventListener('keydown', onDrawerKeydown);
+
+  const onSetupDrawerRequest = (): void => {
+    const setupEl = setupDrawerHost as (HTMLElement & { destroy?: () => void }) | null;
+    setupEl?.destroy?.();
+  };
+  window.addEventListener('strategy:close-setup-drawer', onSetupDrawerRequest);
 
   for (const btn of tabButtons) {
     btn.addEventListener('click', () => activateTab(btn.dataset.tab ?? 'detail'));
@@ -1117,6 +1225,11 @@ export function createExplorerView(options: {
   window.addEventListener('setup:explore-strategy', onReloadEvent);
   window.addEventListener('setup:tree-built', onTreeBuilt);
   window.addEventListener('setup:runout-changed', onRunoutChanged);
+  window.addEventListener('strategy:open-drawer', (event: Event) => {
+    const name = (event as CustomEvent<{ name?: string }>).detail?.name;
+    if (name) openDrawer(name, null);
+  });
+  window.addEventListener('strategy:close-drawer', () => closeDrawer(false));
 
   (element as HTMLElement & { destroy?: () => void }).destroy = () => {
     disposed = true;
@@ -1124,6 +1237,9 @@ export function createExplorerView(options: {
     window.removeEventListener('setup:explore-strategy', onReloadEvent);
     window.removeEventListener('setup:tree-built', onTreeBuilt);
     window.removeEventListener('setup:runout-changed', onRunoutChanged);
+    window.removeEventListener('keydown', onDrawerKeydown);
+    window.removeEventListener('strategy:close-setup-drawer', onSetupDrawerRequest);
+    savedSolvesPanel?.destroy();
     if (saveStatusTimer !== null) window.clearTimeout(saveStatusTimer);
     matrix?.destroy();
     treePanel?.destroy?.();
