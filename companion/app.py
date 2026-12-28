@@ -288,8 +288,8 @@ def hand_detail(
 
     street = cls["solvable_street"] if cls else "flop"
     board = decode_board(_board_cards(row), street)
-    preselected_turn = decode_card(int(row.get("card_4") or 0))
-    preselected_river = decode_card(int(row.get("card_5") or 0))
+    preselected_turn = decode_card(int(row.get("card_4") or 0)) if street == "flop" else ""
+    preselected_river = decode_card(int(row.get("card_5") or 0)) if street in ("flop", "turn") else ""
     pot = _float_or(row.get(f"amt_pot_{street[0]}"))
     stack = _float_or(row.get(f"amt_{street[0]}_effective_stack"))
 

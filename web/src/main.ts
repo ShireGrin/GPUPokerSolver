@@ -75,12 +75,15 @@ if (root) {
   });
 
   // Drawer mounts requested by the Strategy Studio slide-over panels.
+  let destroySetupDrawer: (() => void) | null = null;
   window.addEventListener('strategy:mount-setup-drawer', (event: Event) => {
     const mount = (event as CustomEvent<{ mount?: HTMLElement }>).detail?.mount;
     if (!mount) return;
+    destroySetupDrawer?.();
+    destroySetupDrawer = null;
     mount.replaceChildren();
-    const drawerSetup = createSetupView({ mount, client: solverClient });
-    (drawerSetup as HTMLElement & { destroy?: () => void }).destroy?.();
+    const drawerSetup = createSetupView({ mount, client: solverClient }) as HTMLElement & { destroy?: () => void };
+    destroySetupDrawer = () => drawerSetup.destroy?.();
   });
 
   window.addEventListener('strategy:mount-import-drawer', (event: Event) => {

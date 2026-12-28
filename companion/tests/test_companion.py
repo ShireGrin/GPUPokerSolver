@@ -279,6 +279,42 @@ def test_hand_detail_preselected_empty_when_undealt(monkeypatch):
     assert body["villain_solver_payload"]["preselected_river"] == ""
 
 
+def test_hand_detail_turn_street_only_preselects_river(monkeypatch):
+    hand_cols = [
+        ("id_hand",), ("id_tourney",), ("date_played",), ("hand_no",),
+        ("cnt_players",), ("cnt_players_f",), ("cnt_players_t",), ("cnt_players_r",),
+        ("amt_pot_f",), ("amt_pot_t",), ("amt_pot_r",),
+        ("amt_f_effective_stack",), ("amt_t_effective_stack",), ("amt_r_effective_stack",),
+        ("card_1",), ("card_2",), ("card_3",), ("card_4",), ("card_5",),
+        ("flg_f_saw",), ("flg_t_saw",), ("flg_r_saw",),
+        ("flg_t_has_position",), ("id_holecard",), ("position",),
+        ("player_name",), ("amt_bb",),
+    ]
+    hand_row = (
+        9, 42, "2026-12-01", "H9", 7, 3, 2, 2, 6.0, 19.0, 30.0,
+        12.0, 5.8, 0.0, 1, 2, 3, 4, 5,
+        True, True, True, True, 1, "BTN", "Hero", 1.0,
+    )
+    _make_conn(
+        monkeypatch,
+        [
+            (hand_cols, [hand_row]),
+            ([], [("Villain",)]),
+            ([], []),
+        ],
+    )
+    client = TestClient(companion_app.app)
+    resp = client.get("/hands/9", params={"player": "Hero"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["solvable_street"] == "turn"
+    assert body["board"] == "2c,3c,4c,5c"
+    assert body["preselected_turn"] == ""
+    assert body["preselected_river"] == "6c"
+    assert body["gto_solver_payload"]["preselected_turn"] == ""
+    assert body["gto_solver_payload"]["preselected_river"] == "6c"
+
+
 def test_tourney_leaks_endpoint(monkeypatch):
     leak_cols = [
         ("id_decision",), ("id_hand",), ("street",), ("action_sequence",),

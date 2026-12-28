@@ -318,7 +318,7 @@ export function createBoardPicker(options: BoardPickerOptions = {}): BoardPicker
     const next = [...board] as (Card | null)[];
     next[target] = card;
     board = next as unknown as BoardState;
-    activeSlot = nextEmptySlot();
+    activeSlot = getCards().length >= 3 ? null : nextEmptySlot();
     render();
     emitChange(target, card.code);
   };
@@ -369,7 +369,7 @@ export function createBoardPicker(options: BoardPickerOptions = {}): BoardPicker
 
   const setBoard = (nextBoard: readonly (Card | null)[] | string): void => {
     board = normalizeBoard(nextBoard);
-    activeSlot = nextEmptySlot();
+    activeSlot = getCards().length >= 3 ? null : nextEmptySlot();
     render();
   };
 
