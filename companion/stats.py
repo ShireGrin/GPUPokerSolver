@@ -141,8 +141,13 @@ def _build_where(filters: dict[str, Any]) -> tuple[str, list[Any]]:
 
     date_to = filters.get("date_to")
     if date_to:
-        clauses.append("ths.date_played <= %s")
-        params.append(date_to)
+        date_to_str = str(date_to).strip()
+        # Treat plain YYYY-MM-DD dates as inclusive of the entire end day.
+        if len(date_to_str) == 10 and date_to_str[4] == "-" and date_to_str[7] == "-":
+            clauses.append("ths.date_played < (%s::date + INTERVAL '1 day')")
+        else:
+            clauses.append("ths.date_played <= %s")
+        params.append(date_to_str)
 
     tourney_id = filters.get("tourney_id")
     if tourney_id is not None:
@@ -175,10 +180,11 @@ _SUMMARY_AGG = f"""
 SELECT
     COUNT(*) AS hands,
     SUM(CASE WHEN thps.flg_vpip THEN 1 ELSE 0 END) AS vpip_hands,
-    SUM(CASE WHEN thps.flg_p_first_raise THEN 1 ELSE 0 END) AS pfr_hands,
+    SUM(CASE WHEN thps.cnt_p_raise > 0 THEN 1 ELSE 0 END) AS pfr_hands,
     SUM(CASE WHEN thps.flg_p_3bet THEN 1 ELSE 0 END) AS threebet_hands,
     SUM(COALESCE(thps.amt_won, 0) / {_BB_COL}) AS net_bb,
-    SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) AS ev_bb
+    SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) AS ev_bb,
+    SUM(CASE WHEN thps.flg_p_3bet_opp THEN 1 ELSE 0 END) AS threebet_opp
 """
 
 
@@ -258,19 +264,20 @@ def get_stats_summary(
                 _SUMMARY_AGG + _BASE_FROM + f"WHERE {where}",
                 params,
             )
-            row = cur.fetchone() or (0, 0, 0, 0, 0, 0)
+            row = cur.fetchone() or (0, 0, 0, 0, 0, 0, 0)
             hands = int(row[0] or 0)
             vpip_hands = int(row[1] or 0)
             pfr_hands = int(row[2] or 0)
             threebet_hands = int(row[3] or 0)
             net_bb = float(row[4] or 0.0)
             ev_bb = float(row[5] or 0.0)
+            threebet_opp = int(row[6] or 0) if len(row) > 6 else hands
 
             # By position
             cur.execute(
                 f"SELECT ({_POS_CASE}) AS pos_label, COUNT(*), "
                 f"SUM(CASE WHEN thps.flg_vpip THEN 1 ELSE 0 END), "
-                f"SUM(CASE WHEN thps.flg_p_first_raise THEN 1 ELSE 0 END), "
+                f"SUM(CASE WHEN thps.cnt_p_raise > 0 THEN 1 ELSE 0 END), "
                 f"SUM(COALESCE(thps.amt_won, 0) / {_BB_COL}), "
                 f"SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) "
                 + _BASE_FROM
@@ -284,7 +291,7 @@ def get_stats_summary(
                 f"SELECT ({_STACK_BUCKET_CASE}) AS stack_bucket, "
                 f"COUNT(*), "
                 f"SUM(CASE WHEN thps.flg_vpip THEN 1 ELSE 0 END), "
-                f"SUM(CASE WHEN thps.flg_p_first_raise THEN 1 ELSE 0 END), "
+                f"SUM(CASE WHEN thps.cnt_p_raise > 0 THEN 1 ELSE 0 END), "
                 f"SUM(COALESCE(thps.amt_won, 0) / {_BB_COL}), "
                 f"SUM(COALESCE(thps.amt_expected_won, 0) / {_BB_COL}) "
                 + _BASE_FROM
@@ -309,7 +316,7 @@ def get_stats_summary(
         "hands": hands,
         "vpip_pct": _pct(vpip_hands, hands),
         "pfr_pct": _pct(pfr_hands, hands),
-        "threebet_pct": _pct(threebet_hands, hands),
+        "threebet_pct": _pct(threebet_hands, threebet_opp),
         "net_bb": round(net_bb, 2),
         "ev_bb": round(ev_bb, 2),
         "bb_per_100": _per100(net_bb, hands),
@@ -382,7 +389,7 @@ def _action_condition(action: str) -> str:
     if action == "vpip":
         return "thps.flg_vpip"
     if action == "pfr":
-        return "thps.flg_p_first_raise"
+        return "thps.cnt_p_raise > 0"
     if action == "rfi":
         return "thps.flg_p_first_raise AND thps.flg_p_open_opp"
     if action == "call":

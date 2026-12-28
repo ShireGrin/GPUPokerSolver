@@ -16,7 +16,7 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-_KEY_PREFIX = "poker:stats:v1"
+_KEY_PREFIX = "poker:stats:v2"
 _client: Any = None
 _client_initialized = False
 

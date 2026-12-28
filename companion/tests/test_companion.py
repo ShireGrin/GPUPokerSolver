@@ -698,8 +698,8 @@ def test_stats_summary_endpoint(monkeypatch):
     _make_stats_conn(
         monkeypatch,
         [
-            # overall summary row
-            [(120, 36, 24, 6, 15.5, 8.25)],
+            # overall summary row: hands, vpip, pfr, 3bet, net_bb, ev_bb, 3bet_opp
+            [(120, 36, 24, 6, 15.5, 8.25, 60)],
             # by position rows: label, count, vpip, pfr, net, ev
             [("BTN", 60, 30, 24, 10.0, 6.0), ("BB", 60, 6, 0, 5.5, 2.25)],
             # by stack bucket rows: stack_bucket, count, vpip, pfr, net, ev
@@ -728,7 +728,7 @@ def test_stats_summary_endpoint(monkeypatch):
     assert overall["hands"] == 120
     assert overall["vpip_pct"] == pytest.approx(30.0)
     assert overall["pfr_pct"] == pytest.approx(20.0)
-    assert overall["threebet_pct"] == pytest.approx(5.0)
+    assert overall["threebet_pct"] == pytest.approx(10.0)
     assert overall["net_bb"] == pytest.approx(15.5)
     assert overall["ev_bb"] == pytest.approx(8.25)
     assert overall["gto_decisions"] == 3
