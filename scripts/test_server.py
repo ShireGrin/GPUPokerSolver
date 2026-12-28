@@ -278,6 +278,19 @@ def _run_smoke_checks(base_url, proc, log_file, engine, iterations, timeout_s):
         assert_eq(status, 200, "rebuilt /tree/build HTTP status")
         assert_eq(body.get("status"), "ok", "rebuilt /tree/build status")
 
+        # Pre-solve node browsing: /solve/node must work right after /tree/build,
+        # before /solve/start, and report is_presolve with non-empty combos.
+        status, presolve_body = http_json(base_url + "/solve/node?node_id=root")
+        assert_eq(status, 200, "pre-solve /solve/node HTTP status")
+        assert presolve_body.get("is_presolve") is True, (
+            f"pre-solve /solve/node missing is_presolve: {presolve_body.get('is_presolve')!r}"
+        )
+        assert len(presolve_body.get("combos", [])) > 0, "pre-solve /solve/node empty combos"
+        assert presolve_body.get("strategy") is not None, "pre-solve /solve/node missing strategy"
+        print(
+            f"[test_server] pre-solve /solve/node ok: {len(presolve_body.get('combos', []))} combos"
+        )
+
         # Query parsing: multiple '&' params, comma-separated cards, URL encoding.
         status, node_body = http_json(
             base_url + "/solve/node?node_id=root&cards=As%2CAd"
@@ -320,17 +333,46 @@ def _run_smoke_checks(base_url, proc, log_file, engine, iterations, timeout_s):
 
         deadline = time.time() + timeout_s
         final_status = None
+        live_node_checked = False
         while time.time() < deadline:
             status, body = http_json(base_url + "/solve/status")
             assert_eq(status, 200, "/solve/status HTTP status")
+            assert isinstance(body.get("elapsed_ms"), (int, float)), (
+                f"/solve/status missing elapsed_ms: {body!r}"
+            )
             state = body.get("state")
+            if state == "solving" and not live_node_checked:
+                # Querying /solve/node while solving must not return 409.
+                live_node_checked = True
+                live_status, live_node_body = http_json(base_url + "/solve/node?node_id=root")
+                assert_eq(live_status, 200, "live /solve/node during solving HTTP status")
+                print(
+                    f"[test_server] live /solve/node during solving ok: "
+                    f"is_solving={live_node_body.get('is_solving')!r}"
+                )
             if state in ("solved", "error"):
                 final_status = body
                 break
             time.sleep(0.2)
         assert final_status is not None, "/solve/status produced no response"
         assert_eq(final_status.get("state"), "solved", "/solve/status final state")
+        assert final_status.get("elapsed_ms", 0) > 0, (
+            f"/solve/status elapsed_ms must be > 0 after solve: {final_status.get('elapsed_ms')!r}"
+        )
         print(f"[test_server] /solve/status ok: {final_status!r}")
+
+        # /gpu/status must report vram_used_gb when HIP devices are present.
+        status, gpu_body = http_json(base_url + "/gpu/status")
+        assert_eq(status, 200, "/gpu/status HTTP status")
+        for dev in gpu_body.get("devices", []):
+            if "vram_total_gb" in dev:
+                assert "vram_used_gb" in dev, (
+                    f"/gpu/status device missing vram_used_gb: {dev!r}"
+                )
+                assert dev.get("vram_used_gb", 0) >= 0, (
+                    f"/gpu/status vram_used_gb must be >= 0: {dev.get('vram_used_gb')!r}"
+                )
+        print(f"[test_server] /gpu/status ok: {gpu_body.get('available')!r}")
 
         status, body = http_json(base_url + "/solve/node")
         assert_eq(status, 200, "/solve/node HTTP status")

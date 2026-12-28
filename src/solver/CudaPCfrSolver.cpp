@@ -759,6 +759,7 @@ void CudaPCfrSolver::printExpectedVramUsage() {
 // In src/solver/CudaPCfrSolver.cpp
 
 void CudaPCfrSolver::syncStrategiesToCpuTree() {
+    std::lock_guard<std::mutex> cpu_tree_lock(cpu_tree_mutex_);
     // 1. Copy the final cumulative strategy weights back to the host
     if (use_fp16) {
         std::vector<half_float::half> temp_fp16(total_trainable_size);
@@ -812,6 +813,7 @@ void CudaPCfrSolver::syncStrategiesToCpuTree() {
 // Inherited methods dumps, get_strategy, get_evs, get_trainable from PCfrSolver are used directly.
 
 void CudaPCfrSolver::calculateEvs() {
+    std::lock_guard<std::mutex> cpu_tree_lock(cpu_tree_mutex_);
     std::cout << "Collecting final tree statistics (calculating average strategy EVs on CPU)..." << std::endl;
     this->collecting_statics = true;
     this->use_average_strategy_for_cfr = true;

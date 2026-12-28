@@ -8,6 +8,7 @@
 
 #include <include/GameTree.h>
 
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,10 @@ public:
     shared_ptr<GameTree> tree;
     float last_exploitability = -1.0f;
     int last_iteration = -1;
+
+    // Guards concurrent reads/writes of the CPU tree (strategies/EVs) while a
+    // solve is running (live node browsing from HTTP threads).
+    mutable std::mutex cpu_tree_mutex_;
 };
 
 

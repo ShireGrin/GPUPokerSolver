@@ -1163,6 +1163,7 @@ void PCfrSolver::loads_strategy_and_evs(const shared_ptr<GameTreeNode>& node, co
 }
 
 vector<vector<vector<float>>> PCfrSolver::get_strategy(const shared_ptr<ActionNode>& node,vector<Card> chance_cards){
+    std::lock_guard<std::mutex> cpu_tree_lock(cpu_tree_mutex_);
     int expected = GameTreeNode::gameRound2int(node->getRound()) - GameTreeNode::gameRound2int(this->root_round);
     if (expected < 0) expected = 0;
     if ((int)chance_cards.size() > expected) {
@@ -1251,6 +1252,7 @@ vector<vector<vector<float>>> PCfrSolver::get_strategy(const shared_ptr<ActionNo
 }
 
 vector<vector<vector<float>>> PCfrSolver::get_evs(const shared_ptr<ActionNode>& node,vector<Card> chance_cards){
+    std::lock_guard<std::mutex> cpu_tree_lock(cpu_tree_mutex_);
     int expected = GameTreeNode::gameRound2int(node->getRound()) - GameTreeNode::gameRound2int(this->root_round);
     if (expected < 0) expected = 0;
     if ((int)chance_cards.size() > expected) {

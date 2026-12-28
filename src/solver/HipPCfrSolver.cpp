@@ -3034,6 +3034,7 @@ void HipPCfrSolver::printExpectedVramUsage() {
 // In src/solver/HipPCfrSolver.cpp
 
 void HipPCfrSolver::syncStrategiesToCpuTree() {
+    std::lock_guard<std::mutex> cpu_tree_lock(cpu_tree_mutex_);
     if (device_buffers.empty()) return;
 
     // Sync all active device streams first.
@@ -3124,6 +3125,7 @@ void HipPCfrSolver::syncStrategiesToCpuTree() {
 // Inherited methods dumps, get_strategy, get_evs, get_trainable from PCfrSolver are used directly.
 
 void HipPCfrSolver::calculateEvs() {
+    std::lock_guard<std::mutex> cpu_tree_lock(cpu_tree_mutex_);
     this->collecting_statics = true;
     this->use_average_strategy_for_cfr = true;
     
