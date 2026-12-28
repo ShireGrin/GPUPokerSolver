@@ -333,8 +333,9 @@ export function createHeroStatsPanel(
 
   const updateInspector = (handClass: string | null): void => {
     if (!inspectorEl) return;
+    const scopeLabel = appliedFilters.action === 'all' ? 'all dealt hands' : `${appliedFilters.action.toUpperCase()} hands`;
     if (!handClass) {
-      inspectorEl.textContent = 'Hover a hand class to inspect played frequency and EV (all dealt hands).';
+      inspectorEl.textContent = `Hover a hand class to inspect played frequency and EV (${scopeLabel}).`;
       return;
     }
     const hand: StatsHand | undefined = currentRanges?.hands?.[handClass];
@@ -343,22 +344,27 @@ export function createHeroStatsPanel(
       return;
     }
     const freqPct = hand.freq > 1 ? hand.freq : hand.freq * 100;
+    const evPart = appliedFilters.action !== 'all' && hand.played <= 0
+      ? `Not played (${escapeHtml(appliedFilters.action.toUpperCase())})`
+      : `Net BB ${escapeHtml(formatBb(hand.net_bb))} · EV BB ${escapeHtml(formatBb(hand.ev_bb))} · ` +
+        `bb/100 ${escapeHtml(formatBb(hand.bb_per_100))} · EV bb/100 ${escapeHtml(formatBb(hand.ev_bb_per_100))}`;
     inspectorEl.innerHTML =
-      `<strong>${escapeHtml(handClass)}</strong> · Played ${escapeHtml(formatInt(hand.played))}/${escapeHtml(formatInt(hand.dealt))} (${escapeHtml(formatPercent(freqPct))}) · ` +
-      `Net BB ${escapeHtml(formatBb(hand.net_bb))} · EV BB ${escapeHtml(formatBb(hand.ev_bb))} · ` +
-      `bb/100 ${escapeHtml(formatBb(hand.bb_per_100))} · EV bb/100 ${escapeHtml(formatBb(hand.ev_bb_per_100))}`;
+      `<strong>${escapeHtml(handClass)}</strong> · Played ${escapeHtml(formatInt(hand.played))}/${escapeHtml(formatInt(hand.dealt))} (${escapeHtml(formatPercent(freqPct))}) · ${evPart}`;
   };
 
   const buildHeatData = (ranges: StatsRangesResponse): RangeMatrixHeatData => {
     const heat: Record<string, HandHeatData> = {};
+    const filterByPlayed = appliedFilters.action !== 'all';
     for (const [code, hand] of Object.entries(ranges.hands ?? {})) {
-      // Display total EV in BB (naturally sample-size weighted and sums directly to the EV BB KPI).
+      // Display total EV in BB (naturally sample-size weighted). When filtered to a specific
+      // action (VPIP/PFR/RFI/etc.), hide EV for unplayed hands so ante/blind folds stay blank.
       const ev = Number(hand?.ev_bb ?? NaN);
       const dealt = Number(hand?.dealt ?? 0);
       const played = Number(hand?.played ?? 0);
       const subLabel = dealt > 0 ? `${played}/${dealt}` : '';
+      const showEv = Number.isFinite(ev) && (!filterByPlayed || played > 0);
       heat[code] = {
-        ev: Number.isFinite(ev) ? ev : undefined,
+        ev: showEv ? ev : undefined,
         subLabel,
       };
     }
