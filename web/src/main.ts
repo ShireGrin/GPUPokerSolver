@@ -15,6 +15,7 @@ import { createAppShell } from './shell/app-shell.ts';
 import { createTourneysView } from './views/tourneys/tourneys.ts';
 import { createSetupView } from './views/setup/setup.ts';
 import { createExplorerView } from './views/explorer/explorer.ts';
+import { createTrainerView } from './views/trainer/trainer.ts';
 import { createStatsMdaView } from './views/stats-mda/stats-mda.ts';
 import './styles/tokens.css';
 import './shell/app-shell.css';
@@ -37,6 +38,7 @@ if (root) {
   const tourneysHost = shell.getViewPanel('tourneys');
   const setupHost = shell.getViewPanel('setup');
   const strategyHost = shell.getViewPanel('strategy');
+  const trainerHost = shell.getViewPanel('trainer');
   const statsMdaHost = shell.getViewPanel('stats-mda');
 
   // Setup & Solve view
@@ -59,6 +61,18 @@ if (root) {
     mount: strategyHost ?? undefined,
     client: solverClient,
     onNavigate: (view) => shell.setView(view),
+  });
+
+  // GTO Trainer view — practice mode on top of the solved tree.
+  createTrainerView({
+    mount: trainerHost ?? undefined,
+    client: solverClient,
+    onNavigate: (view) => shell.setView(view),
+  });
+
+  window.addEventListener('trainer:navigate', (event: Event) => {
+    const view = (event as CustomEvent<{ view?: 'setup' | 'strategy' }>).detail?.view;
+    if (view) shell.setView(view);
   });
 
   // Stats & MDA view — MDA Profile Explorer (default) + lazy Hero Stats & Ranges.

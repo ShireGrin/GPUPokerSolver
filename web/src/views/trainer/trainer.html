@@ -1,0 +1,93 @@
+<section class="trainer-view" aria-label="GTO Trainer">
+  <header class="trainer-controlbar" data-controlbar>
+    <div class="trainer-controlbar__group">
+      <span class="trainer-controlbar__label">Role</span>
+      <div class="trainer-segmented" role="group" aria-label="Hero role">
+        <button type="button" class="trainer-seg" data-role="ip" aria-pressed="false">IP</button>
+        <button type="button" class="trainer-seg" data-role="oop" aria-pressed="false">OOP</button>
+        <button type="button" class="trainer-seg" data-role="both" aria-pressed="true">Both</button>
+      </div>
+    </div>
+
+    <div class="trainer-controlbar__group">
+      <label class="trainer-controlbar__label" for="trainer-profile-select">Opponent Profile</label>
+      <select id="trainer-profile-select" class="input trainer-select" data-profile-select aria-label="Opponent profile">
+        <option value="gto">Perfect GTO</option>
+        <option value="calling_station">Calling Station</option>
+        <option value="nit">Nit</option>
+        <option value="maniac">Maniac</option>
+      </select>
+    </div>
+
+    <div class="trainer-controlbar__group">
+      <label class="trainer-controlbar__label" for="trainer-start-select">Start Spot</label>
+      <select id="trainer-start-select" class="input trainer-select" data-start-select aria-label="Start spot">
+        <option value="root">Root Node</option>
+        <option value="selected">Selected Spot</option>
+      </select>
+    </div>
+
+    <div class="trainer-controlbar__group trainer-controlbar__group--toggle">
+      <label class="trainer-toggle">
+        <input type="checkbox" data-range-challenge-toggle />
+        <span>Range Challenge</span>
+      </label>
+    </div>
+
+    <div class="trainer-controlbar__group trainer-controlbar__group--actions">
+      <button type="button" class="btn btn--primary" data-session-toggle>Start Session</button>
+    </div>
+  </header>
+
+  <div class="trainer-callout" data-tree-callout hidden role="status">
+    <div class="trainer-callout__text">
+      <strong>No solved tree available</strong>
+      <span>Build and solve a spot before starting a practice session.</span>
+    </div>
+    <div class="trainer-callout__actions">
+      <button type="button" class="btn btn--primary" data-jump-setup>Go to Setup &amp; Solve</button>
+      <button type="button" class="btn btn--ghost" data-jump-strategy>Open Strategy &amp; Lock</button>
+    </div>
+  </div>
+
+  <div class="trainer-body">
+    <main class="trainer-stage" aria-label="Play stage">
+      <div class="trainer-table-host" data-table-host></div>
+
+      <div class="trainer-feedback" data-feedback-banner hidden role="status" aria-live="polite"></div>
+
+      <div class="trainer-actions" data-action-bar aria-label="Hero actions"></div>
+    </main>
+
+    <aside class="trainer-sidebar" aria-label="Trainer sidebar">
+      <div class="trainer-tabs" role="tablist" aria-label="Trainer sidebar sections">
+        <button type="button" class="trainer-tab is-active" role="tab" aria-selected="true" data-trainer-tab="stats">Stats &amp; Log</button>
+        <button type="button" class="trainer-tab" role="tab" aria-selected="false" data-trainer-tab="peek">Solution Peek</button>
+      </div>
+
+      <section class="trainer-tabpanel" role="tabpanel" data-trainer-panel="stats">
+        <div class="trainer-stats" data-stats-grid>
+          <div class="trainer-stat"><span class="trainer-stat__label">Hands Played</span><strong class="trainer-stat__value" data-stat-hands>0</strong></div>
+          <div class="trainer-stat"><span class="trainer-stat__label">Correct Actions %</span><strong class="trainer-stat__value" data-stat-correct>—</strong></div>
+          <div class="trainer-stat"><span class="trainer-stat__label">Total EV Loss</span><strong class="trainer-stat__value" data-stat-ev-total>0.00 BB</strong></div>
+          <div class="trainer-stat"><span class="trainer-stat__label">Avg EV Loss</span><strong class="trainer-stat__value" data-stat-ev-avg>0.00 BB</strong></div>
+          <div class="trainer-stat trainer-stat--wide"><span class="trainer-stat__label">Range Challenge Accuracy</span><strong class="trainer-stat__value" data-stat-range>—</strong></div>
+        </div>
+        <div class="trainer-log" data-action-log aria-label="Action log">
+          <p class="trainer-log__empty">No actions logged yet.</p>
+        </div>
+      </section>
+
+      <section class="trainer-tabpanel" role="tabpanel" data-trainer-panel="peek" hidden>
+        <div class="trainer-peek-controls" role="group" aria-label="Solution peek mode">
+          <button type="button" class="trainer-seg is-active" data-peek-mode="strategy" aria-pressed="true">Strategy</button>
+          <button type="button" class="trainer-seg" data-peek-mode="ev" aria-pressed="false">EV</button>
+        </div>
+        <div class="trainer-peek-hidden" data-peek-hidden>
+          <p>Solution Peek unlocks after Hero acts.</p>
+        </div>
+        <div class="trainer-peek-matrix" data-peek-matrix hidden></div>
+      </section>
+    </aside>
+  </div>
+</section>
