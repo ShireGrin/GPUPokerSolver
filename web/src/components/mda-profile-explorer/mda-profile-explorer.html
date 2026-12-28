@@ -1,0 +1,78 @@
+<section class="mda-explorer" data-mda-explorer>
+  <header class="mda-explorer__header">
+    <div class="mda-explorer__titles">
+      <h2 class="mda-explorer__title">MDA Profile Cluster Explorer</h2>
+      <span class="mda-explorer__status" data-mda-status role="status" aria-live="polite">Loading MDA filters…</span>
+    </div>
+    <button type="button" class="btn btn--ghost mda-explorer__refresh" data-mda-refresh title="Reload filters and range">Refresh</button>
+  </header>
+
+  <p class="mda-explorer__banner mda-explorer__banner--error" data-mda-error role="alert" hidden></p>
+
+  <div class="mda-explorer__body">
+    <!-- Left column: range matrix + controls -->
+    <div class="mda-explorer__left">
+      <div class="mda-explorer__matrix-host" data-mda-matrix-host></div>
+
+      <div class="mda-explorer__readout" data-mda-hover-readout role="status" aria-live="polite">
+        Hover a hand class to inspect weight and sample count.
+      </div>
+
+      <div class="mda-explorer__controls">
+        <div class="mda-explorer__control-row">
+          <label class="mda-explorer__checkbox">
+            <input type="checkbox" data-mda-edit-toggle />
+            <span>Enable Range Editing</span>
+          </label>
+          <label class="mda-explorer__slider">
+            <span>Weight</span>
+            <input type="range" min="0" max="100" step="1" value="100" data-mda-weight-slider />
+            <output data-mda-weight-output>100%</output>
+          </label>
+        </div>
+
+        <div class="mda-explorer__control-row">
+          <label class="mda-explorer__checkbox">
+            <input type="checkbox" data-mda-clean-toggle checked />
+            <span>Clean Range (Solver Mode)</span>
+          </label>
+          <div class="mda-explorer__totals">
+            <span class="mda-explorer__total">Total Hands <strong data-mda-total-hands>0</strong></span>
+            <span class="mda-explorer__total">Combos <strong data-mda-combos>0</strong></span>
+          </div>
+        </div>
+
+        <div class="mda-explorer__actions">
+          <button type="button" class="btn btn--primary" data-mda-save>Save to DB</button>
+          <button type="button" class="btn" data-mda-send-oop>Send to OOP Range</button>
+          <button type="button" class="btn" data-mda-send-ip>Send to IP Range</button>
+        </div>
+
+        <p class="mda-explorer__save-message" data-mda-save-message role="status" aria-live="polite" hidden></p>
+      </div>
+    </div>
+
+    <!-- Right column: tile-grid selectors -->
+    <aside class="mda-explorer__right" aria-label="MDA profile filters">
+      <section class="mda-tile-card">
+        <h3 class="mda-tile-card__title">Cluster</h3>
+        <div class="mda-tile-grid mda-tile-grid--2" data-mda-cluster-tiles role="group" aria-label="Cluster selector"></div>
+      </section>
+
+      <section class="mda-tile-card">
+        <h3 class="mda-tile-card__title">Scenario</h3>
+        <div class="mda-tile-grid mda-tile-grid--3" data-mda-scenario-tiles role="group" aria-label="Scenario selector"></div>
+      </section>
+
+      <section class="mda-tile-card">
+        <h3 class="mda-tile-card__title">Position</h3>
+        <div class="mda-tile-grid mda-tile-grid--3" data-mda-position-tiles role="group" aria-label="Position selector"></div>
+      </section>
+
+      <section class="mda-tile-card">
+        <h3 class="mda-tile-card__title">Stack</h3>
+        <div class="mda-tile-grid mda-tile-grid--2" data-mda-stack-tiles role="group" aria-label="Stack selector"></div>
+      </section>
+    </aside>
+  </div>
+</section>
