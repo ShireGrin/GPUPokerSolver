@@ -5,6 +5,8 @@
   flex-direction: column;
   gap: var(--space-3, 12px);
   width: 100%;
+  min-height: 0;
+  height: 100%;
   color: var(--text, #e6edf3);
   font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif);
 }
@@ -100,8 +102,12 @@
 .range-matrix__grid {
   display: grid;
   grid-template-columns: 22px repeat(13, minmax(0, 1fr));
+  grid-template-rows: 16px repeat(13, minmax(0, 1fr));
   gap: 3px;
   width: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
 }
 
 .range-matrix__corner,
@@ -123,7 +129,8 @@
   justify-content: center;
   gap: 2px;
   min-width: 0;
-  min-height: 42px;
+  min-height: 0;
+  height: 100%;
   padding: 3px 2px;
   border: 1px solid var(--border, #243040);
   border-radius: var(--radius-sm, 4px);
@@ -163,6 +170,12 @@
 
 .range-matrix__cell.is-locked {
   border-color: var(--warning, #f59e0b);
+}
+
+.range-matrix__cell.is-highlighted {
+  border-color: var(--info, #38bdf8);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35), 0 0 10px rgba(56, 189, 248, 0.45);
+  z-index: 3;
 }
 
 /* Lock badge shown only on locked hand classes. */
@@ -352,6 +365,7 @@
 .range-matrix__legend {
   display: flex;
   flex-wrap: wrap;
+  flex: none;
   gap: 6px 12px;
   color: var(--text-muted, #8b98a9);
   font-size: var(--text-xs, 11px);
@@ -371,9 +385,16 @@
 }
 
 @media (max-width: 720px) {
+  .range-matrix {
+    height: auto;
+  }
+
   .range-matrix__grid {
     grid-template-columns: 16px repeat(13, minmax(0, 1fr));
+    grid-template-rows: none;
     gap: 2px;
+    flex: none;
+    height: auto;
   }
 
   .range-matrix__cell {

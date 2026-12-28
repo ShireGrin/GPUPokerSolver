@@ -1,11 +1,14 @@
 /* Modular application shell: sticky compact top bar + full-width view switching. */
 
 .app-shell {
+  --topbar-height: 57px;
+  height: 100dvh;
   min-height: 100vh;
   display: flex;
   flex-direction: column;
   background: var(--bg);
   color: var(--text);
+  overflow: hidden;
 }
 
 /* ── Top bar ─────────────────────────────────────────────────────────── */
@@ -282,12 +285,40 @@
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .app-view {
   width: 100%;
   min-width: 0;
+  height: 100%;
+  min-height: 0;
   padding: 20px 20px 48px;
+  overflow: auto;
+}
+
+/* Strategy Studio fills the viewport below the top bar on desktop. */
+@media (min-width: 821px) {
+  .app-shell {
+    height: calc(100dvh - var(--topbar-height));
+    min-height: 0;
+  }
+
+  .app-view {
+    overflow: hidden;
+    padding: 0;
+  }
+
+  .app-view[data-view-panel='strategy'] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .app-view[data-view-panel='strategy'][hidden] {
+    display: none;
+  }
 }
 
 .app-view[hidden] {

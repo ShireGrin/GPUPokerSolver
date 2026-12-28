@@ -5,6 +5,12 @@
       <p>Browse the solved game tree, inspect combo strategy and EV, then lock actions and re-solve.</p>
     </div>
     <div class="explorer-header__toolbar" data-explorer-toolbar role="toolbar" aria-label="Explorer actions">
+      <button type="button" class="btn btn--ghost" data-open-drawer="setup" aria-haspopup="dialog" aria-expanded="false">Spot Setup</button>
+      <button type="button" class="btn btn--ghost" data-open-drawer="import" aria-haspopup="dialog" aria-expanded="false">Import Hand</button>
+      <button type="button" class="btn btn--ghost" data-open-drawer="saves" aria-haspopup="dialog" aria-expanded="false">Saved Solves</button>
+      <span class="explorer-state-pill" data-live-state-pill data-state="idle" role="status" aria-live="polite">Pre-solve</span>
+      <button type="button" class="btn" data-toolbar-solve disabled>Solve</button>
+      <button type="button" class="btn" data-toolbar-stop hidden>Stop</button>
       <button type="button" class="btn" data-dump-csv disabled>Dump CSV</button>
       <button type="button" class="btn btn--primary" data-save-solve>Save Solve</button>
     </div>
@@ -27,15 +33,28 @@
 
   <div class="explorer-content" data-explorer-content hidden>
     <div class="explorer-layout">
-      <aside class="explorer-sidebar explorer-sidebar--tree" aria-label="Game tree">
+      <aside class="explorer-sidebar explorer-sidebar--tree" data-tree-sidebar aria-label="Game tree">
         <div class="explorer-tree-host" data-tree-host></div>
       </aside>
 
       <main class="explorer-center">
         <nav class="explorer-bar" aria-label="Action path and street controls">
           <div class="explorer-bar__path">
-            <ol class="explorer-breadcrumb" data-breadcrumb></ol>
-            <div class="explorer-street" data-street-bar role="group" aria-label="Street"></div>
+            <button type="button" class="explorer-tree-toggle" data-tree-toggle aria-pressed="true">Tree</button>
+            <ol class="explorer-breadcrumb" data-breadcrumb aria-label="Action path"></ol>
+            <div class="explorer-bar__meta">
+              <div class="explorer-street" data-street-bar role="group" aria-label="Street"></div>
+              <div class="explorer-runout" data-inline-runout>
+                <label class="explorer-runout__field">
+                  <span class="explorer-runout__label">Turn</span>
+                  <select class="explorer-runout__select explorer-runout__select--turn" data-inline-turn aria-label="Turn card"></select>
+                </label>
+                <label class="explorer-runout__field">
+                  <span class="explorer-runout__label">River</span>
+                  <select class="explorer-runout__select explorer-runout__select--river" data-inline-river aria-label="River card"></select>
+                </label>
+              </div>
+            </div>
           </div>
           <div class="explorer-aggregate" data-aggregate-actions></div>
         </nav>
@@ -53,7 +72,6 @@
             <h2>Range Heatmap</h2>
             <div class="explorer-panel-head__actions">
               <span class="explorer-chip" data-heatmap-status>Waiting for node</span>
-              <button type="button" class="btn btn--ghost" data-save-solve>Save Solve</button>
             </div>
           </div>
           <div class="explorer-heatmap-host" data-heatmap-host></div>
@@ -78,4 +96,13 @@
 
     <div class="explorer-error" data-error-banner role="alert" hidden></div>
   </div>
+
+  <div class="explorer-drawer-backdrop" data-drawer-backdrop hidden></div>
+  <aside class="explorer-drawer" id="explorer-drawer" data-drawer role="dialog" aria-modal="true" aria-labelledby="explorer-drawer-title" tabindex="-1" hidden>
+    <header class="explorer-drawer__head">
+      <h2 class="explorer-drawer__title" id="explorer-drawer-title" data-drawer-title>Spot Setup</h2>
+      <button type="button" class="explorer-drawer__close" data-drawer-close aria-label="Close drawer">&times;</button>
+    </header>
+    <div class="explorer-drawer__body" data-drawer-body></div>
+  </aside>
 </section>

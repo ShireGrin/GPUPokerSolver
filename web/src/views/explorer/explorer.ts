@@ -19,13 +19,14 @@ import {
 import { CompanionClient } from '../../api/companionClient';
 import { downloadNodeCsv } from '../../lib/csvExport';
 import {
+  SUIT_SYMBOLS,
   cardDisplaySymbolColored,
   getLiveCards,
   tryParseBoard,
   tryParseCard,
   type Card,
 } from '../../lib/cards';
-import { sharedSolverTelemetry } from '../../lib/useSolverTelemetry';
+import { sharedSolverTelemetry, type SolverTelemetrySnapshot } from '../../lib/useSolverTelemetry';
 import {
   createRangeMatrix,
   type RangeMatrixController,
@@ -45,6 +46,7 @@ import {
   createNodeLockPanel,
   type NodeLockPanelController,
 } from '../../components/node-lock-panel/node-lock-panel';
+import { createSavedSolvesPanel, type SavedSolvesPanelController } from '../../components/saved-solves-panel/saved-solves-panel';
 import templateHtml from './explorer.html?raw';
 import './explorer.css';
 
@@ -284,6 +286,11 @@ export function createExplorerView(options: {
   const breadcrumbEl = element.querySelector<HTMLElement>('[data-breadcrumb]');
   const streetBar = element.querySelector<HTMLElement>('[data-street-bar]');
   const aggregateEl = element.querySelector<HTMLElement>('[data-aggregate-actions]');
+  const treeSidebar = element.querySelector<HTMLElement>('[data-tree-sidebar]');
+  const treeToggle = element.querySelector<HTMLButtonElement>('[data-tree-toggle]');
+  const inlineRunout = element.querySelector<HTMLElement>('[data-inline-runout]');
+  const inlineTurn = element.querySelector<HTMLSelectElement>('[data-inline-turn]');
+  const inlineRiver = element.querySelector<HTMLSelectElement>('[data-inline-river]');
   const chanceStrip = element.querySelector<HTMLElement>('[data-chance-strip]');
   const chanceHint = element.querySelector<HTMLElement>('[data-chance-hint]');
   const chanceGrid = element.querySelector<HTMLElement>('[data-chance-grid]');
@@ -292,10 +299,25 @@ export function createExplorerView(options: {
   const comboDetailHost = element.querySelector<HTMLElement>('[data-combo-detail-host]');
   const nodeLockHost = element.querySelector<HTMLElement>('[data-node-lock-host]');
   const dumpCsvBtn = element.querySelector<HTMLButtonElement>('[data-dump-csv]');
+  const liveStatePill = element.querySelector<HTMLElement>('[data-live-state-pill]');
+  const toolbarSolveBtn = element.querySelector<HTMLButtonElement>('[data-toolbar-solve]');
+  const toolbarStopBtn = element.querySelector<HTMLButtonElement>('[data-toolbar-stop]');
   const saveSolveBtns = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-save-solve]'));
   const errorBanner = element.querySelector<HTMLElement>('[data-error-banner]');
   const tabButtons = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-tab]'));
   const tabPanels = Array.from(element.querySelectorAll<HTMLElement>('[data-tabpanel]'));
+  const drawerTriggers = Array.from(element.querySelectorAll<HTMLButtonElement>('[data-open-drawer]'));
+  const drawerOpeners = drawerTriggers;
+  const drawer = element.querySelector<HTMLElement>('[data-drawer]');
+  const drawerBackdrop = element.querySelector<HTMLElement>('[data-drawer-backdrop]');
+  const drawerTitle = element.querySelector<HTMLElement>('[data-drawer-title]');
+  const drawerBody = element.querySelector<HTMLElement>('[data-drawer-body]');
+  const drawerCloseBtn = element.querySelector<HTMLButtonElement>('[data-drawer-close]');
+  let savedSolvesPanel: SavedSolvesPanelController | null = null;
+  let drawerOpener: HTMLElement | null = null;
+  let activeDrawer: string | null = null;
+  let setupDrawerHost: HTMLElement | null = null;
+  let importDrawerHost: HTMLElement | null = null;
 
   let matrix: RangeMatrixController | null = null;
   let treePanel: GameTreePanelController | null = null;
@@ -321,7 +343,14 @@ export function createExplorerView(options: {
   let preselectedRiver = '';
   let painterMode = false;
   let lockedHandClasses: ReadonlySet<string> = new Set<string>();
+  let highlightedHandClasses: ReadonlySet<string> = new Set<string>();
+  let highlightedCombos: ReadonlySet<string> = new Set<string>();
   let saveStatusTimer: number | null = null;
+  let treeCollapsed = false;
+  let inlineRunoutPopulated = false;
+  let liveRefreshInFlight = false;
+  let lastLiveIteration = -1;
+  let toolbarBusy = false;
 
   const setError = (message: string | null): void => {
     if (!errorBanner) return;
@@ -334,6 +363,39 @@ export function createExplorerView(options: {
     if (loadingState) loadingState.hidden = !show;
   };
 
+  const formatCount = (value: number): string =>
+    Number.isFinite(value) ? Math.max(0, Math.round(value)).toLocaleString('en-US') : '0';
+
+  const renderLiveState = (snap: SolverTelemetrySnapshot): void => {
+    const state = snap.state;
+    const hasIterations = snap.maxIterations > 0;
+    if (liveStatePill) {
+      liveStatePill.dataset.state = state;
+      if (state === 'solving') {
+        liveStatePill.textContent = hasIterations
+          ? `Solving ${formatCount(snap.iteration)}/${formatCount(snap.maxIterations)}`
+          : `Solving ${formatCount(snap.iteration)}`;
+      } else if (state === 'solved') {
+        liveStatePill.textContent = 'Solved';
+      } else if (state === 'error') {
+        liveStatePill.textContent = 'Solver error';
+      } else if (state === 'building') {
+        liveStatePill.textContent = 'Building tree';
+      } else {
+        liveStatePill.textContent = 'Pre-solve';
+      }
+    }
+    const busy = state === 'solving' || state === 'building';
+    if (toolbarSolveBtn) {
+      toolbarSolveBtn.disabled = toolbarBusy || busy || !hasTree;
+      toolbarSolveBtn.textContent = state === 'solved' ? 'Re-solve' : 'Solve';
+    }
+    if (toolbarStopBtn) {
+      toolbarStopBtn.hidden = !busy;
+      toolbarStopBtn.disabled = toolbarBusy;
+    }
+  };
+
   const activateTab = (tab: string): void => {
     for (const btn of tabButtons) {
       const active = btn.dataset.tab === tab;
@@ -344,6 +406,101 @@ export function createExplorerView(options: {
       panel.hidden = panel.dataset.tabpanel !== tab;
     }
   };
+
+  const setDrawerExpanded = (drawerName: string | null): void => {
+    for (const btn of drawerOpeners) {
+      btn.setAttribute('aria-expanded', String(drawerName !== null && btn.dataset.openDrawer === drawerName));
+    }
+  };
+
+  const closeDrawer = (restoreFocus = true): void => {
+    if (!drawer) return;
+    drawer.hidden = true;
+    if (drawerBackdrop) drawerBackdrop.hidden = true;
+    drawer.classList.remove('is-open');
+    drawerBackdrop?.classList.remove('is-open');
+    activeDrawer = null;
+    setDrawerExpanded(null);
+    if (restoreFocus) drawerOpener?.focus();
+    drawerOpener = null;
+  };
+
+  const openDrawer = (name: string, opener: HTMLElement | null): void => {
+    if (!drawer || !drawerBody) return;
+    activeDrawer = name;
+    drawerOpener = opener;
+    drawerTitle && (drawerTitle.textContent = name === 'setup' ? 'Spot Setup' : name === 'import' ? 'Import Hand' : name === 'saves' ? 'Saved Solves' : 'Strategy Studio');
+    drawerBody.replaceChildren();
+    drawer.hidden = false;
+    if (drawerBackdrop) drawerBackdrop.hidden = false;
+    drawer.classList.add('is-open');
+    drawerBackdrop?.classList.add('is-open');
+    setDrawerExpanded(name);
+
+    if (name === 'saves') {
+      if (!savedSolvesPanel) {
+        savedSolvesPanel = createSavedSolvesPanel({
+          mount: drawerBody,
+          client: companionClient,
+          telemetry: sharedSolverTelemetry,
+          onLoadSolve: () => {
+            closeDrawer(false);
+            void loadHealthAndTree();
+          },
+        });
+      } else {
+        drawerBody.append(savedSolvesPanel.element);
+        void savedSolvesPanel.refresh();
+      }
+    } else if (name === 'setup') {
+      if (!setupDrawerHost) {
+        setupDrawerHost = document.createElement('div');
+        setupDrawerHost.className = 'explorer-drawer__embed';
+        drawerBody.append(setupDrawerHost);
+        window.dispatchEvent(new CustomEvent('strategy:mount-setup-drawer', { detail: { mount: setupDrawerHost } }));
+      } else {
+        drawerBody.append(setupDrawerHost);
+      }
+    } else if (name === 'import') {
+      if (!importDrawerHost) {
+        importDrawerHost = document.createElement('div');
+        importDrawerHost.className = 'explorer-drawer__embed';
+        drawerBody.append(importDrawerHost);
+        window.dispatchEvent(new CustomEvent('strategy:mount-import-drawer', { detail: { mount: importDrawerHost } }));
+      } else {
+        drawerBody.append(importDrawerHost);
+      }
+    }
+    requestAnimationFrame(() => drawer?.focus());
+  };
+
+  const toggleDrawer = (name: string, opener: HTMLElement | null): void => {
+    if (activeDrawer === name) {
+      closeDrawer();
+      return;
+    }
+    openDrawer(name, opener);
+  };
+
+  for (const btn of drawerTriggers) {
+    btn.addEventListener('click', () => toggleDrawer(btn.dataset.openDrawer ?? '', btn));
+  }
+  drawerCloseBtn?.addEventListener('click', () => closeDrawer());
+  drawerBackdrop?.addEventListener('click', () => closeDrawer());
+
+  const onDrawerKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape' && activeDrawer !== null) {
+      event.preventDefault();
+      closeDrawer();
+    }
+  };
+  window.addEventListener('keydown', onDrawerKeydown);
+
+  const onSetupDrawerRequest = (): void => {
+    const setupEl = setupDrawerHost as (HTMLElement & { destroy?: () => void }) | null;
+    setupEl?.destroy?.();
+  };
+  window.addEventListener('strategy:close-setup-drawer', onSetupDrawerRequest);
 
   for (const btn of tabButtons) {
     btn.addEventListener('click', () => activateTab(btn.dataset.tab ?? 'detail'));
@@ -387,6 +544,7 @@ export function createExplorerView(options: {
         turn: preselectedTurn || null,
         river: preselectedRiver || null,
         onRunoutChange: (turn, river) => {
+          syncInlineRunout(turn ?? null, river ?? null);
           void handleRunoutChange(turn ?? undefined, river ?? undefined);
         },
       });
@@ -402,6 +560,17 @@ export function createExplorerView(options: {
         heatData: {},
         pinnedHandClass: pinnedHandClass,
         hoveredHandClass: hoveredHandClass,
+        painterMode,
+        onPaintCombo: (combo) => {
+          const panel = ensureNodeLockPanel();
+          if (!panel) return;
+          const locked = panel.getLockedCombos();
+          if (locked.has(combo)) {
+            void panel.unlockCombo(combo);
+          } else {
+            void panel.lockCombo(combo);
+          }
+        },
       });
     }
     return comboDetailPanel;
@@ -416,6 +585,7 @@ export function createExplorerView(options: {
         onPainterChange: (active) => {
           painterMode = active;
           matrix?.setPainterMode(active);
+          comboDetailPanel?.setPainterMode(active);
         },
         onLocksChange: (lockedCombos) => {
           const handClasses = new Set<string>();
@@ -425,6 +595,12 @@ export function createExplorerView(options: {
           }
           lockedHandClasses = handClasses;
           matrix?.setLockedClasses(lockedHandClasses);
+        },
+        onHighlightChange: (handClasses, combos) => {
+          highlightedHandClasses = handClasses;
+          highlightedCombos = combos;
+          matrix?.setHighlightedClasses(highlightedHandClasses);
+          comboDetailPanel?.setHighlightedCombos(highlightedCombos);
         },
         onResolve: () => {
           void reSolve();
@@ -541,24 +717,107 @@ export function createExplorerView(options: {
     const entries = breadcrumb.length > 0 ? breadcrumb : [{ nodeId: ROOT_NODE_ID, cards, label: 'Root' }];
     entries.forEach((entry, index) => {
       const li = document.createElement('li');
+      li.className = 'explorer-breadcrumb__item';
+      if (index > 0) {
+        const sep = document.createElement('span');
+        sep.className = 'explorer-breadcrumb__sep';
+        sep.setAttribute('aria-hidden', 'true');
+        sep.textContent = '▸';
+        li.append(sep);
+      }
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'explorer-crumb';
       btn.textContent = entry.label;
       if (index === entries.length - 1) {
+        btn.classList.add('is-current');
         btn.setAttribute('aria-current', 'page');
         btn.disabled = true;
       } else {
+        btn.title = `Go to ${entry.label}`;
         btn.addEventListener('click', () => {
           breadcrumb = breadcrumb.slice(0, index);
           cards = entry.cards;
-          void navigate(entry.nodeId, entry.cards, true);
+          void navigate(entry.nodeId, entry.cards, false);
         });
       }
       li.append(btn);
       breadcrumbEl.append(li);
     });
   };
+
+  const setTreeCollapsed = (collapsed: boolean): void => {
+    treeCollapsed = collapsed;
+    element.classList.toggle('is-tree-collapsed', collapsed);
+    if (treeSidebar) treeSidebar.hidden = collapsed;
+    if (treeToggle) {
+      treeToggle.setAttribute('aria-pressed', String(!collapsed));
+      treeToggle.textContent = collapsed ? 'Show Tree' : 'Tree';
+    }
+  };
+
+  treeToggle?.addEventListener('click', () => {
+    setTreeCollapsed(!treeCollapsed);
+  });
+
+  const renderInlineRunoutOptions = (): void => {
+    if (!inlineTurn || !inlineRiver) return;
+    const deadBase = new Set(parseCards(initialBoard).map((card) => card.code));
+    const turnValue = inlineTurn.value;
+    const riverValue = inlineRiver.value;
+    const fill = (select: HTMLSelectElement, placeholder: string, exclude: Set<string>): void => {
+      select.replaceChildren();
+      const none = document.createElement('option');
+      none.value = '';
+      none.textContent = placeholder;
+      select.append(none);
+      for (const rank of RANKS) {
+        for (const suit of SUITS) {
+          const code = `${rank}${suit}`;
+          if (exclude.has(code)) continue;
+          const card = tryParseCard(code);
+          const option = document.createElement('option');
+          option.value = code;
+          option.textContent = card ? `${card.rank}${SUIT_SYMBOLS[card.suit]} ${code}` : code;
+          select.append(option);
+        }
+      }
+    };
+    const deadTurn = new Set(deadBase);
+    if (riverValue) deadTurn.add(riverValue);
+    const deadRiver = new Set(deadBase);
+    if (turnValue) deadRiver.add(turnValue);
+    fill(inlineTurn, 'Any turn', deadTurn);
+    fill(inlineRiver, 'Any river', deadRiver);
+    inlineTurn.value = deadTurn.has(turnValue) ? '' : turnValue;
+    inlineRiver.value = deadRiver.has(riverValue) ? '' : riverValue;
+    inlineRunoutPopulated = true;
+  };
+
+  const syncInlineRunout = (turn: string | null, river: string | null): void => {
+    if (!inlineTurn || !inlineRiver) return;
+    if (!inlineRunoutPopulated) renderInlineRunoutOptions();
+    inlineTurn.value = turn ?? '';
+    inlineRiver.value = river ?? '';
+  };
+
+  inlineTurn?.addEventListener('change', () => {
+    const nextTurn = inlineTurn.value || null;
+    let nextRiver = inlineRiver?.value || null;
+    if (nextRiver && nextTurn && nextRiver === nextTurn) nextRiver = null;
+    treePanel?.setPreselectedRunout(nextTurn, nextRiver);
+    renderInlineRunoutOptions();
+    if (inlineTurn) inlineTurn.value = nextTurn ?? '';
+    if (inlineRiver) inlineRiver.value = nextRiver ?? '';
+    void handleRunoutChange(nextTurn ?? undefined, nextRiver ?? undefined);
+  });
+
+  inlineRiver?.addEventListener('change', () => {
+    const nextTurn = inlineTurn?.value || null;
+    const nextRiver = inlineRiver.value || null;
+    treePanel?.setPreselectedRunout(nextTurn, nextRiver);
+    void handleRunoutChange(nextTurn ?? undefined, nextRiver ?? undefined);
+  });
 
   const renderStreetBar = (node: SolveNodeResponse): void => {
     if (!streetBar) return;
@@ -621,7 +880,7 @@ export function createExplorerView(options: {
   const renderLockPanel = (node: ActionNodeResponse | null, handClass: string | null): void => {
     const panel = ensureNodeLockPanel();
     if (!panel) return;
-    panel.setBoard(cards);
+    panel.setBoard([...parseCards(initialBoard), ...parseCards(cards)].map((c) => c.code).join(','));
     panel.setSelectedHandClass(handClass);
     panel.setNode(node);
   };
@@ -688,7 +947,12 @@ export function createExplorerView(options: {
       if (heatmapStatus) heatmapStatus.textContent = 'No action node';
     }
     if (dumpCsvBtn) dumpCsvBtn.disabled = !node;
-    ensureComboDetailPanel()?.setHeatData(node ? buildHeatData(node) : {});
+    const detailPanel = ensureComboDetailPanel();
+    if (detailPanel) {
+      detailPanel.setNode(node);
+      detailPanel.setHeatData(node ? buildHeatData(node) : {});
+      detailPanel.setPainterMode(painterMode);
+    }
     syncComboDetailSelection();
   };
 
@@ -743,6 +1007,8 @@ export function createExplorerView(options: {
 
   const handleRunoutChange = async (turn?: string, river?: string): Promise<void> => {
     if (!hasTree) return;
+    preselectedTurn = normalizeBoardString(turn ?? '');
+    preselectedRiver = normalizeBoardString(river ?? '');
     const activeRound = currentNode?.round ?? rootRound;
     const nextCards = cardsForRound(activeRound, turn, river);
     cards = nextCards;
@@ -787,10 +1053,18 @@ export function createExplorerView(options: {
       }
       rootRound = structure?.round ?? structure?.root?.round ?? health.round ?? (parseCards(initialBoard).length >= 5 ? 3 : parseCards(initialBoard).length === 4 ? 2 : 1);
       ensureTreePanel()?.setBoard(initialBoard);
+      if (inlineTurn && inlineRiver) {
+        const runout = treePanel?.getRunout();
+        syncInlineRunout(runout?.turn ?? (preselectedTurn || null), runout?.river ?? (preselectedRiver || null));
+      }
       if (emptyState) emptyState.hidden = hasTree;
       if (content) content.hidden = !hasTree;
       if (hasTree) {
         await navigate(ROOT_NODE_ID, cards, false);
+        const activeEl = document.activeElement as HTMLElement | null;
+        const isEditing =
+          activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable);
+        if (!isEditing) treePanel?.focusTree();
       }
     } catch (error) {
       if (disposed) return;
@@ -809,6 +1083,54 @@ export function createExplorerView(options: {
       setError(null);
     } catch (error) {
       setError(error instanceof Error ? `Re-solve failed: ${error.message}` : 'Re-solve failed.');
+    }
+  };
+
+  const handleToolbarSolve = async (): Promise<void> => {
+    if (toolbarBusy) return;
+    toolbarBusy = true;
+    renderLiveState(sharedSolverTelemetry.getSnapshot());
+    try {
+      await client.startSolve({ engine: 'gpu_hip', precision: 'bf16', gpu_mode: 'auto', iterations: 4000, accuracy: 0.5, log_interval: 40 });
+      setError(null);
+      await sharedSolverTelemetry.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? `Solve failed: ${error.message}` : 'Solve failed.');
+    } finally {
+      toolbarBusy = false;
+      if (!disposed) renderLiveState(sharedSolverTelemetry.getSnapshot());
+    }
+  };
+
+  const handleToolbarStop = async (): Promise<void> => {
+    if (toolbarBusy) return;
+    toolbarBusy = true;
+    renderLiveState(sharedSolverTelemetry.getSnapshot());
+    try {
+      await client.stopSolve();
+      setError(null);
+      await sharedSolverTelemetry.refresh();
+    } catch (error) {
+      setError(error instanceof Error ? `Stop failed: ${error.message}` : 'Stop failed.');
+    } finally {
+      toolbarBusy = false;
+      if (!disposed) renderLiveState(sharedSolverTelemetry.getSnapshot());
+    }
+  };
+
+  const refreshLiveNode = async (): Promise<void> => {
+    if (disposed || liveRefreshInFlight || !hasTree) return;
+    liveRefreshInFlight = true;
+    const token = requestToken;
+    try {
+      const node = await client.getSolveNode(currentNodeId, cards || undefined);
+      if (disposed || token !== requestToken) return;
+      renderNode(node);
+      ensureTreePanel()?.setActiveNode(node.node_id);
+    } catch {
+      // Transient 409s (e.g. tree mid-rebuild) and network blips are ignored while solving.
+    } finally {
+      liveRefreshInFlight = false;
     }
   };
 
@@ -847,14 +1169,23 @@ export function createExplorerView(options: {
   };
 
   dumpCsvBtn?.addEventListener('click', handleDumpCsv);
+  toolbarSolveBtn?.addEventListener('click', () => { void handleToolbarSolve(); });
+  toolbarStopBtn?.addEventListener('click', () => { void handleToolbarStop(); });
   for (const btn of saveSolveBtns) {
     btn.addEventListener('click', () => { void handleSaveSolve(); });
   }
 
-  let prevState = sharedSolverTelemetry.getSnapshot().state;
+  const initialSnapshot = sharedSolverTelemetry.getSnapshot();
+  let prevState = initialSnapshot.state;
+  renderLiveState(initialSnapshot);
   const unsubscribeTelemetry = sharedSolverTelemetry.subscribe((snap) => {
+    renderLiveState(snap);
     if ((prevState !== 'solved' && snap.state === 'solved') || (!hasTree && Boolean(snap.health?.has_tree))) {
       void loadHealthAndTree();
+    }
+    if (snap.state === 'solving' && snap.iteration !== lastLiveIteration) {
+      lastLiveIteration = snap.iteration;
+      void refreshLiveNode();
     }
     prevState = snap.state;
   });
@@ -871,6 +1202,7 @@ export function createExplorerView(options: {
       preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
       preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
       ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
+      syncInlineRunout(preselectedTurn || null, preselectedRiver || null);
     }
   };
   const onTreeBuilt = (event: Event): void => {
@@ -882,6 +1214,7 @@ export function createExplorerView(options: {
       preselectedTurn = normalizeBoardString(detail.preselectedTurn ?? '');
       preselectedRiver = normalizeBoardString(detail.preselectedRiver ?? '');
       ensureTreePanel()?.setPreselectedRunout(preselectedTurn || null, preselectedRiver || null);
+      syncInlineRunout(preselectedTurn || null, preselectedRiver || null);
     }
     cards = '';
     selectedHandClass = null;
@@ -892,6 +1225,11 @@ export function createExplorerView(options: {
   window.addEventListener('setup:explore-strategy', onReloadEvent);
   window.addEventListener('setup:tree-built', onTreeBuilt);
   window.addEventListener('setup:runout-changed', onRunoutChanged);
+  window.addEventListener('strategy:open-drawer', (event: Event) => {
+    const name = (event as CustomEvent<{ name?: string }>).detail?.name;
+    if (name) openDrawer(name, null);
+  });
+  window.addEventListener('strategy:close-drawer', () => closeDrawer(false));
 
   (element as HTMLElement & { destroy?: () => void }).destroy = () => {
     disposed = true;
@@ -899,6 +1237,9 @@ export function createExplorerView(options: {
     window.removeEventListener('setup:explore-strategy', onReloadEvent);
     window.removeEventListener('setup:tree-built', onTreeBuilt);
     window.removeEventListener('setup:runout-changed', onRunoutChanged);
+    window.removeEventListener('keydown', onDrawerKeydown);
+    window.removeEventListener('strategy:close-setup-drawer', onSetupDrawerRequest);
+    savedSolvesPanel?.destroy();
     if (saveStatusTimer !== null) window.clearTimeout(saveStatusTimer);
     matrix?.destroy();
     treePanel?.destroy?.();
@@ -912,6 +1253,9 @@ export function createExplorerView(options: {
   ensureTreePanel();
   ensureComboDetailPanel();
   ensureNodeLockPanel();
+  renderInlineRunoutOptions();
+  setTreeCollapsed(false);
+  if (inlineRunout) inlineRunout.hidden = false;
   void loadHealthAndTree();
 
   return element;

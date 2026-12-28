@@ -86,17 +86,22 @@ export function toGpuVramReadouts(gpuStatus: GpuStatusResponse | null): GpuVramR
       device.total_gb,
       raw.vram_total,
     ) ?? 0;
-    const usedGb = firstFinite(
+    const explicitUsedGb = firstFinite(
       device.vram_used_gb,
       device.used_gb,
       raw.vram_used,
-    ) ?? 0;
-    const freeGb = firstFinite(
+    );
+    const explicitFreeGb = firstFinite(
       device.vram_free_gb,
       device.free_gb,
       raw.vram_free,
-      totalGb > 0 ? Math.max(0, totalGb - usedGb) : null,
-    ) ?? 0;
+    );
+    const usedGb = explicitUsedGb !== null
+      ? explicitUsedGb
+      : totalGb > 0 && explicitFreeGb !== null
+        ? Math.max(0, totalGb - explicitFreeGb)
+        : 0;
+    const freeGb = explicitFreeGb ?? (totalGb > 0 ? Math.max(0, totalGb - usedGb) : 0);
     const safeTotal = totalGb > 0 ? totalGb : 0;
     const safeUsed = Math.max(0, Math.min(usedGb, safeTotal || usedGb));
     const usedPct = safeTotal > 0 ? Math.min(100, (safeUsed / safeTotal) * 100) : 0;

@@ -311,7 +311,7 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
         : snap.state === 'building'
           ? 'Building tree...'
           : 'No active solve.';
-    exploreBtn.disabled = snap.state !== 'solved';
+    exploreBtn.disabled = !snap.health?.has_tree;
     if (saveSolveBtn) saveSolveBtn.disabled = snap.state !== 'solved';
     if (stopBtn) stopBtn.hidden = snap.state !== 'solving' && snap.state !== 'building';
     if (startBtn) startBtn.disabled = snap.state === 'solving' || snap.state === 'building';
