@@ -67,9 +67,10 @@ function formatInt(value: number): string {
   return Math.round(value).toLocaleString('en-US');
 }
 
-function formatPercentFromRatio(value: number): string {
-  if (!Number.isFinite(value)) return '0.0%';
-  return `${value.toFixed(1)}%`;
+function formatPercentFromRatio(value: number | string | null | undefined): string {
+  const numeric = Number(value);
+  if (value === null || value === undefined || !Number.isFinite(numeric)) return '0.0%';
+  return `${numeric.toFixed(1)}%`;
 }
 
 function formatWeightPercent(weight: number): string {

@@ -235,27 +235,38 @@ def test_auto_ev_results_endpoint(monkeypatch):
     assert rows[0]["ev_loss"] == pytest.approx(1.5)
 
 
-def test_fetch_mda_filters_preserves_decimal_passthrough():
-    """fetch_mda_filters is a thin DB wrapper; float coercion happens at the API boundary.
-
-    This test asserts the wrapper returns rows unchanged (so MDA float conversion in
-    companion/mda.py can be owned by its dedicated sibling task without cross-coupling).
-    """
+def test_fetch_mda_filters_casts_decimals_to_floats_and_preserves_none():
+    """fetch_mda_filters must return Python floats (not Decimal/strings) with Nones intact."""
     cur = FakeCursor(
         [
-            [(1, "Nit", Decimal("15.50"), Decimal("10.20"), Decimal("3.00"), Decimal("2.10"), Decimal("40.00"))],
+            [(1, "Nit", Decimal("15.50"), Decimal("10.20"), Decimal("3.00"), Decimal("2.10"), None)],
             [(1, "Open", "desc", Decimal("0.42"), Decimal("12.5"), None)],
             [(1, "BTN", 1)],
-            [(1, "Short", Decimal("0.0"), Decimal("20.0"))],
+            [(1, "Short", Decimal("0.0"), None)],
         ]
     )
     conn = FakeConnection(cur)
     filters = companion_mda.fetch_mda_filters(conn)
     cluster = filters["clusters"][0]
     assert cluster["cluster_name"] == "Nit"
-    assert filters["scenarios"][0]["name"] == "Open"
-    assert filters["stack_clusters"][0]["cluster_name"] == "Short"
-    # Decimal values must be JSON-serialisable via the API serialiser path.
+    for key in ("vpip_mean", "pfr_mean", "threebet_mean", "af_mean"):
+        assert isinstance(cluster[key], float)
+        assert not isinstance(cluster[key], Decimal)
+    assert cluster["vpip_mean"] == pytest.approx(15.5)
+    assert cluster["pfr_mean"] == pytest.approx(10.2)
+    assert cluster["threebet_mean"] == pytest.approx(3.0)
+    assert cluster["af_mean"] == pytest.approx(2.1)
+    assert cluster["wtsd_mean"] is None
+    scenario = filters["scenarios"][0]
+    assert isinstance(scenario["frequency"], float)
+    assert isinstance(scenario["typical_pot_bb"], float)
+    assert scenario["frequency"] == pytest.approx(0.42)
+    assert scenario["typical_pot_bb"] == pytest.approx(12.5)
+    stack = filters["stack_clusters"][0]
+    assert isinstance(stack["bb_min"], float)
+    assert stack["bb_min"] == pytest.approx(0.0)
+    assert stack["bb_max"] is None
+    # Float values must be JSON-serialisable via the API serialiser path.
     assert companion_app._serialise(cluster["vpip_mean"]) == pytest.approx(15.5)
 
 
