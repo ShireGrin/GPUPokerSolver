@@ -37,7 +37,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${REPO_ROOT}/build}"
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
+JOBS="${JOBS:-8}"
 
 log() { printf '\n=== %s ===\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }

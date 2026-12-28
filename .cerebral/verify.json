@@ -11,14 +11,14 @@
       "name": "ci_scripts",
       "paths": ["ci/"],
       "commands": [
-        ["bash", "-lc", "bash -n ci/build.sh && bash -n ci/deploy.sh"]
+        ["bash", "-lc", "bash -n ci/build.sh && bash -n ci/deploy.sh && bash -n ci/verify_build.sh"]
       ]
     },
     {
       "name": "cpp-build",
       "paths": ["src/", "include/", "GPUPokerSolver.pro", "ci/"],
       "cwd": ".",
-      "commands": [["bash", "-c", "JOBS=${JOBS:-4} bash ci/build.sh"]]
+      "commands": [["bash", "-c", "JOBS=${JOBS:-4} nice -n 15 bash ci/build.sh"]]
     },
     {
       "name": "web-ui-build",
@@ -59,12 +59,12 @@
   "timeout_min": 45,
   "stages": {
     "validate": [
-      "qmake -o /tmp/ci-Makefile GPUPokerSolver.pro",
-      "export PYTHONPYCACHEPREFIX=$(mktemp -d) && find scripts src/resources/python database -name '*.py' -print0 | xargs -0 -r python3 -m py_compile",
+      "bash -n ci/build.sh && bash -n ci/deploy.sh && bash -n ci/verify_build.sh",
+      "export PYTHONPYCACHEPREFIX=$(mktemp -d) && find scripts src/resources/python database companion -name '*.py' -not -path '*/.venv/*' -print0 | xargs -0 -r python3 -m py_compile",
       "if git ls-files web/node_modules | grep -q .; then echo 'ERROR: web/node_modules is tracked in git' >&2; exit 1; fi; echo 'ok: web/node_modules is not tracked'"
     ],
     "build": [
-      "mkdir -p build-ci && cd build-ci && qmake ../GPUPokerSolver.pro && make -j$(nproc)"
+      "JOBS=${JOBS:-8} bash ci/verify_build.sh"
     ]
   }
 }
