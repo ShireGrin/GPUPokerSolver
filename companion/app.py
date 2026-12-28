@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
 
+import auto_ev as companion_auto_ev
 from db import (
     default_players,
     get_config_snapshot,
@@ -768,3 +769,58 @@ def stats_ranges(
         raise HTTPException(
             status_code=503, detail=f"failed to load stats ranges: {exc}"
         ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Auto-EV batch hand reviewer
+# ---------------------------------------------------------------------------
+class AutoEvStartRequest(BaseModel):
+    player: str
+    id_tourney: int | None = None
+    limit: int = 20
+    mode: str = "smart"
+    range_mode: str = "gto"
+    engine: str = "gpu_hip"
+    precision: str = "bf16"
+    iterations: int = 500
+    accuracy: float = 0.5
+    force: bool = False
+
+
+@app.post("/auto-ev/start")
+def auto_ev_start(payload: AutoEvStartRequest) -> dict[str, Any]:
+    if not payload.player or not payload.player.strip():
+        raise HTTPException(status_code=400, detail="player is required")
+    if payload.limit < 1 or payload.limit > 500:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 500")
+    started = companion_auto_ev.runner.start(payload.model_dump())
+    if started is None:
+        raise HTTPException(status_code=409, detail="auto-ev job already running")
+    return {"status": "started", "job_id": started["job_id"]}
+
+
+@app.get("/auto-ev/status")
+def auto_ev_status(since_seq: int = 0) -> dict[str, Any]:
+    return companion_auto_ev.runner.status(since_seq=since_seq)
+
+
+@app.post("/auto-ev/stop")
+def auto_ev_stop() -> dict[str, Any]:
+    return {"status": companion_auto_ev.runner.stop()}
+
+
+@app.get("/auto-ev/results")
+def auto_ev_results(
+    player: str | None = None,
+    id_tourney: int | None = None,
+    limit: int = Query(50, ge=1, le=500),
+) -> dict[str, Any]:
+    try:
+        rows = companion_auto_ev.results(
+            player=player, id_tourney=id_tourney, limit=limit
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503, detail=f"failed to load auto-ev results: {exc}"
+        ) from exc
+    return {"results": [_serialise_row(row) for row in rows]}
