@@ -402,6 +402,17 @@ export function createExplorerView(options: {
         heatData: {},
         pinnedHandClass: pinnedHandClass,
         hoveredHandClass: hoveredHandClass,
+        painterMode,
+        onPaintCombo: (combo) => {
+          const panel = ensureNodeLockPanel();
+          if (!panel) return;
+          const locked = panel.getLockedCombos();
+          if (locked.has(combo)) {
+            void panel.unlockCombo(combo);
+          } else {
+            void panel.lockCombo(combo);
+          }
+        },
       });
     }
     return comboDetailPanel;
@@ -416,6 +427,7 @@ export function createExplorerView(options: {
         onPainterChange: (active) => {
           painterMode = active;
           matrix?.setPainterMode(active);
+          comboDetailPanel?.setPainterMode(active);
         },
         onLocksChange: (lockedCombos) => {
           const handClasses = new Set<string>();
@@ -688,7 +700,12 @@ export function createExplorerView(options: {
       if (heatmapStatus) heatmapStatus.textContent = 'No action node';
     }
     if (dumpCsvBtn) dumpCsvBtn.disabled = !node;
-    ensureComboDetailPanel()?.setHeatData(node ? buildHeatData(node) : {});
+    const detailPanel = ensureComboDetailPanel();
+    if (detailPanel) {
+      detailPanel.setNode(node);
+      detailPanel.setHeatData(node ? buildHeatData(node) : {});
+      detailPanel.setPainterMode(painterMode);
+    }
     syncComboDetailSelection();
   };
 

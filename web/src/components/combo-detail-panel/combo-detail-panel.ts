@@ -50,6 +50,10 @@ export interface ComboDetailPanelOptions {
   node?: ActionNodeResponse | null;
   /** Optional full active board (initial board + runout cards). */
   board?: string;
+  /** Optional painter-mode callback; receives the clicked combo code. */
+  onPaintCombo?: (combo: string) => void;
+  /** Whether painter mode is active. */
+  painterMode?: boolean;
   mount?: HTMLElement;
 }
 
@@ -62,6 +66,8 @@ export interface ComboDetailPanelController {
   setBoard: (board: string) => void;
   setPinned: (handClass: string | null) => void;
   setHovered: (handClass: string | null) => void;
+  /** Enable/disable painter mode for combo-tile locking. */
+  setPainterMode: (active: boolean) => void;
   /** Active hand class being displayed (hover wins over pinned). */
   getActiveHandClass: () => string | null;
   getSource: () => ComboDetailSource;
@@ -164,6 +170,9 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
   let board: string = options.board ?? '';
   let pinned: string | null = options.pinnedHandClass ?? null;
   let hovered: string | null = options.hoveredHandClass ?? null;
+  let painterMode = Boolean(options.painterMode);
+  let lockedCombos: ReadonlySet<string> = new Set<string>();
+  const onPaintCombo = options.onPaintCombo;
 
   const getSource = (): ComboDetailSource => {
     if (hovered) return 'hover';
@@ -194,13 +203,13 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
     }
   };
 
-  const renderRow = (row: ComboDetailRow, slices: readonly StrategySlice[], blocked = false): HTMLElement => {
-    const wrap = document.createElement('div');
-    wrap.className = 'combo-detail__row';
-    if (blocked) wrap.classList.add('is-blocked');
-
-    const head = document.createElement('div');
-    head.className = 'combo-detail__row-head';
+  const renderTile = (row: ComboDetailRow, slices: readonly StrategySlice[], blocked = false): HTMLElement => {
+    const tile = document.createElement('button');
+    tile.type = 'button';
+    tile.className = 'combo-detail__tile';
+    tile.dataset.combo = row.combo;
+    if (blocked) tile.classList.add('is-blocked');
+    if (lockedCombos.has(row.combo)) tile.classList.add('is-locked');
 
     const cardsEl = document.createElement('span');
     cardsEl.className = 'combo-detail__cards';
@@ -215,42 +224,33 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
     evEl.className = 'combo-detail__ev';
     evEl.textContent = blocked ? 'Blocked' : row.ev !== null ? `EV ${row.ev.toFixed(3)}` : 'EV —';
 
-    head.append(cardsEl, evEl);
-    wrap.append(head);
-
-    const bar = document.createElement('div');
-    bar.className = 'combo-detail__bar';
+    const fill = document.createElement('span');
+    fill.className = 'combo-detail__fill';
     for (const slice of slices) {
       const seg = document.createElement('span');
       seg.className = 'combo-detail__seg';
       seg.style.width = `${(slice.frequency * 100).toFixed(2)}%`;
       seg.style.background = slice.color;
-      seg.title = `${slice.label} ${(slice.frequency * 100).toFixed(1)}%`;
-      bar.append(seg);
-    }
-    wrap.append(bar);
-
-    if (slices.length) {
-      const actions = document.createElement('div');
-      actions.className = 'combo-detail__actions';
-      for (const slice of slices) {
-        const action = document.createElement('span');
-        action.className = 'combo-detail__action';
-        const swatch = document.createElement('span');
-        swatch.className = 'combo-detail__action-swatch';
-        swatch.style.background = slice.color;
-        const label = document.createElement('span');
-        label.textContent = slice.label;
-        const pct = document.createElement('span');
-        pct.className = 'combo-detail__action-pct';
-        pct.textContent = `${(slice.frequency * 100).toFixed(1)}%`;
-        action.append(swatch, label, pct);
-        actions.append(action);
-      }
-      wrap.append(actions);
+      fill.append(seg);
     }
 
-    return wrap;
+    tile.append(cardsEl, evEl, fill);
+
+    // Rich hover tooltip listing every action percentage and EV.
+    const tooltipParts = [row.combo];
+    if (blocked) tooltipParts.push('Blocked by board');
+    if (row.ev !== null) tooltipParts.push(`EV ${row.ev.toFixed(3)}`);
+    for (const slice of slices) {
+      tooltipParts.push(`${slice.label} ${(slice.frequency * 100).toFixed(1)}%`);
+    }
+    tile.title = tooltipParts.join('\n');
+
+    if (painterMode && !blocked && onPaintCombo) {
+      tile.classList.add('is-paintable');
+      tile.addEventListener('click', () => onPaintCombo(row.combo));
+    }
+
+    return tile;
   };
 
   const render = (): void => {
@@ -365,9 +365,13 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
       return;
     }
 
+    // Compact 4-column grid, capped to 3 rows (12 offsuit / 6 pairs / 4 suited).
+    const grid = document.createElement('div');
+    grid.className = 'combo-detail__grid';
     for (const entry of liveRows) {
-      listEl.append(renderRow(entry.row, entry.slices, entry.blocked));
+      grid.append(renderTile(entry.row, entry.slices, entry.blocked));
     }
+    listEl.append(grid);
   };
 
   render();
@@ -394,6 +398,11 @@ export function createComboDetailPanel(options: ComboDetailPanelOptions = {}): C
     },
     setHovered: (handClass) => {
       hovered = handClass ? normalizeHandClassCode(handClass) : null;
+      render();
+    },
+    setPainterMode: (active) => {
+      painterMode = active;
+      element.classList.toggle('is-painter-mode', active);
       render();
     },
     getActiveHandClass,
