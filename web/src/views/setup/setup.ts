@@ -291,7 +291,9 @@ export function createSetupView(options: { mount?: HTMLElement; client?: SolverC
     if ('per_device_gb' in est) {
       const gpu = est as GpuEstimateResponse;
       const perGpuLine = gpu.devices && gpu.devices.length > 1
-        ? `<p class="setup-muted">${gpu.devices.map((d) => `GPU ${d.device_id}: ${fmtMem(d.slice_gb)}${d.free_gb !== undefined ? ` / ${fmtMem(d.free_gb)} free` : ''}`).join(' · ')}</p>`
+        ? gpu.devices
+            .map((d) => `<p class="setup-muted">GPU ${d.device_id}: ${fmtMem(d.slice_gb)}${d.free_gb !== undefined ? ` / ${fmtMem(d.free_gb)} free` : ''}</p>`)
+            .join('')
         : '';
       vramBody.innerHTML = `<p><strong>${fmtMem(gpu.total_gb)}</strong> total · ${fmtMem(gpu.per_device_gb)} / GPU · ${gpu.gpu_count} GPU(s)</p>${perGpuLine}<p class="setup-muted">${gpu.precision} · System RAM ${gpu.system_ram_gb.toFixed(1)} GB</p>`;
     } else {
